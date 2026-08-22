@@ -1,0 +1,90 @@
+import os
+import shutil
+import zipfile
+import urllib.request
+from pathlib import Path
+import tqdm
+from huggingface_hub import hf_hub_download
+
+LOCAL_CACHE_DIR = Path("/home/viswajm/IIITH/5th-sem/IRE/Assignments/A1/datasets")
+
+class DownloadProgressBar(tqdm.tqdm):
+    def update_to(self, b=1, bsize=1, tsize=None):
+        if tsize is not None:
+            self.total = tsize
+        self.update(b * bsize - self.n)
+
+def download_file(url: str, dest_path: Path):
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if dest_path.exists() and dest_path.stat().st_size > 0:
+        print(f"Archive already exists: {dest_path}")
+        return
+    cached = LOCAL_CACHE_DIR / dest_path.name
+    if cached.exists() and cached.stat().st_size > 0:
+        print(f"Copying from local cache: {cached} -> {dest_path}")
+        shutil.copyfile(cached, dest_path)
+        return
+
+    print(f"Downloading {url} to {dest_path}...")
+    with DownloadProgressBar(unit="B", unit_scale=True, miniters=1, desc=dest_path.name) as t:
+        urllib.request.urlretrieve(url, filename=dest_path, reporthook=t.update_to)
+
+def extract_archive(zip_path: Path, extract_to: Path):
+    extract_to.mkdir(parents=True, exist_ok=True)
+    print(f"Extracting {zip_path} -> {extract_to}...")
+    with zipfile.ZipFile(zip_path, "r") as zip_ref:
+        zip_ref.extractall(extract_to)
+    print(f"Extracted to {extract_to}")
+
+def download_mind_small(raw_dir: Path = Path("data/raw/mind")):
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    splits = {
+        "small_train": ["train/behaviors.tsv", "train/news.tsv"],
+        "small_dev": ["dev/behaviors.tsv", "dev/news.tsv"]
+    }
+    for folder_name, filenames in splits.items():
+        target_dir = raw_dir / folder_name
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for hf_path in filenames:
+            dest_file = target_dir / Path(hf_path).name
+            if not dest_file.exists() or dest_file.stat().st_size == 0:
+                print(f"Downloading {hf_path} from HuggingFace (huyva/MIND-small)...")
+                downloaded = hf_hub_download(
+                    repo_id="huyva/MIND-small",
+                    filename=hf_path,
+                    repo_type="dataset"
+                )
+                shutil.copyfile(downloaded, dest_file)
+                print(f"Saved {dest_file}")
+            else:
+                print(f"{dest_file} already prepared.")
+
+def download_ebnerd_small(raw_dir: Path = Path("data/raw/ebnerd")):
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    # ebnerd_small.zip contains small/train and small/val
+    zip_file = raw_dir / "ebnerd_small.zip"
+    small_dir = raw_dir / "small"
+    if not (small_dir / "train").exists() or not (small_dir / "val").exists():
+        download_file("https://ebnerd-dataset.s3.eu-west-1.amazonaws.com/ebnerd_small.zip", zip_file)
+        extract_archive(zip_file, raw_dir)
+    else:
+        print("EB-NeRD small already prepared.")
+
+    # Pretrained BERT embeddings
+    emb_zip = raw_dir / "google_bert_base_multilingual_cased.zip"
+    emb_dir = raw_dir / "embeddings"
+    if not emb_dir.exists() or not any(emb_dir.iterdir()):
+        download_file("https://ebnerd-dataset.s3.eu-west-1.amazonaws.com/artifacts/google_bert_base_multilingual_cased.zip", emb_zip)
+        extract_archive(emb_zip, emb_dir)
+    else:
+        print("EB-NeRD BERT embeddings already prepared.")
+
+def main():
+    print("=== Downloading MIND Small ===")
+    download_mind_small()
+    print("\n=== Downloading EB-NeRD Small & BERT Embeddings ===")
+    download_ebnerd_small()
+    print("\n=== Data download completed successfully ===")
+
+if __name__ == "__main__":
+    main()

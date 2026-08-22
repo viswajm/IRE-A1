@@ -1,3 +1,4 @@
+# Python & build artifacts
 share/python-wheels/
 pip-wheel-metadata/
 .ipynb_checkpoints/
@@ -24,12 +25,15 @@ var/
 build
 .venv
 venv
-# *.zip
-# *.pt
-# *.ckpt
-# __pycache__/
-# data/
-# just for now:
-evaluate_predictions.py
-ebnerd_predictions/
-downloads.py
+
+# Assignment Data & Artifacts (DO NOT commit large files)
+data/
+outputs/
+*.zip
+*.pt
+*.ckpt
+*.npy
+*.bin
+*.parquet
+*.tsv
+*.tar.gz

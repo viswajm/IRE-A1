@@ -1,0 +1,11 @@
+bm25s>=0.2.0
+faiss-cpu==1.8.0.post1
+transformers>=4.30.0,<4.37.3
+sentence-transformers==2.7.0
+polars==0.20.8
+numpy>=1.24.0,<1.26.1
+scikit-learn==1.4.0
+pyarrow>=14.0
+pyyaml==6.0.1
+tqdm
+pytest
