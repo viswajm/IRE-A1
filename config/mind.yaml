@@ -1,0 +1,45 @@
+dataset: mind
+dataset_version: small
+
+paths:
+  raw_dir: data/raw/mind
+  processed_dir: data/processed/mind
+  index_dir: data/index/mind
+  output_dir: outputs
+
+raw_files:
+  train_behaviors: data/raw/mind/small_train/behaviors.tsv
+  train_news: data/raw/mind/small_train/news.tsv
+  dev_behaviors: data/raw/mind/small_dev/behaviors.tsv
+  dev_news: data/raw/mind/small_dev/news.tsv
+  large_test_behaviors: data/raw/mind/large_test/behaviors.tsv
+  large_test_parquet: data/raw/mind/large_test/behaviors.parquet
+
+processed_files:
+  articles: data/processed/mind/articles.parquet
+  train_behaviors: data/processed/mind/train_behaviors.parquet
+  val_behaviors: data/processed/mind/val_behaviors.parquet
+  user_warmth: data/processed/mind/user_warmth.parquet
+  slices: data/processed/mind/slices.parquet
+
+bm25:
+  k1: 1.5
+  b: 0.75
+  stopwords: en
+  query_history_len: 5
+  top_k_eval: [50, 100, 200]
+
+embeddings:
+  model_name: sentence-transformers/all-MiniLM-L6-v2
+  dimension: 384
+  batch_size: 64
+  lambda_decay: 0.5
+  history_max_len: 30
+
+evaluation:
+  bootstrap_resamples: 1000
+  bootstrap_ci: 0.95
+  slice_cold_threshold: 3
+  slice_warm_threshold: 10
+  slice_head_quantile: 0.80
+  slice_tail_quantile: 0.20

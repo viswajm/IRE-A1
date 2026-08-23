@@ -1,0 +1,43 @@
+dataset: ebnerd
+dataset_version: small
+
+paths:
+  raw_dir: data/raw/ebnerd
+  processed_dir: data/processed/ebnerd/small
+  index_dir: data/index/ebnerd
+  output_dir: outputs
+
+raw_files:
+  articles_parquet: data/raw/ebnerd/articles.parquet
+  train_dir: data/raw/ebnerd/train
+  val_dir: data/raw/ebnerd/validation
+  testset_dir: data/raw/ebnerd/testset
+  bert_embeddings: data/raw/ebnerd/embeddings/google_bert_base_multilingual_cased/bert_base_multilingual_cased.parquet
+
+processed_files:
+  articles: data/processed/ebnerd/small/articles.parquet
+  train_behaviors: data/processed/ebnerd/small/train_behaviors.parquet
+  val_behaviors: data/processed/ebnerd/small/val_behaviors.parquet
+  user_warmth: data/processed/ebnerd/small/user_warmth.parquet
+  slices: data/processed/ebnerd/small/slices.parquet
+
+bm25:
+  k1: 1.5
+  b: 0.75
+  stopwords: none  # Danish corpus
+  query_history_len: 5
+  top_k_eval: [50, 100, 200]
+
+embeddings:
+  embedding_column: google_bert_base_multilingual_cased
+  dimension: 768
+  lambda_decay: 0.5
+  history_max_len: 30
+
+evaluation:
+  bootstrap_resamples: 1000
+  bootstrap_ci: 0.95
+  slice_cold_threshold: 3
+  slice_warm_threshold: 10
+  slice_head_quantile: 0.80
+  slice_tail_quantile: 0.20
