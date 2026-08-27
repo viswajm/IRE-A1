@@ -52,11 +52,17 @@ def evaluate_retriever_pipeline(
     # Load data
     val_df = pl.read_parquet(proc_dir / "val_behaviors.parquet")
     if max_impressions is not None and len(val_df) > max_impressions:
-        val_df = val_df.head(max_impressions)
+        # Fix S8: use seeded random sample instead of .head() to avoid temporal bias
+        val_df = val_df.sample(n=max_impressions, seed=42)
     print(f"Loaded {len(val_df)} validation impressions.")
 
     # Load slicer
     slicer = DatasetSlicer(proc_dir)
+
+    # Fix S6: report how many val users are unseen in the train warmth dict (labeled cold by default)
+    all_val_users = val_df["user_id"].to_list()
+    unmatched_users = sum(1 for uid in all_val_users if uid not in slicer.user_warmth)
+    print(f"[Slicer] {unmatched_users}/{len(all_val_users)} val users not in train warmth dict (labeled cold by default)")
 
     # Load article catalog for coverage and beyond-accuracy
     articles_df = pl.read_parquet(proc_dir / "articles.parquet")
@@ -92,8 +98,9 @@ def evaluate_retriever_pipeline(
 
     t0 = time.time()
     for idx, row in enumerate(val_df.iter_rows(named=True)):
-        history = row["article_id_fixed"]
-        inview_ids = row["article_ids_inview"]
+        # Fix S1: normalize Polars list element types to Python int at source
+        history = [int(aid) for aid in row["article_id_fixed"]] if row["article_id_fixed"] else []
+        inview_ids = [int(aid) for aid in row["article_ids_inview"]]
         labels = np.array(row["labels"], dtype=np.int8)
 
         if len(inview_ids) == 0:
@@ -106,7 +113,8 @@ def evaluate_retriever_pipeline(
             user_vec = retriever.build_user_vector(history)
             scores_dict = retriever.score_inview(user_vec, inview_ids)
 
-        preds = np.array([scores_dict.get(aid, 0.0) for aid in inview_ids], dtype=np.float32)
+        # Fix S1: normalize Polars list element types to Python int before dict lookup
+        preds = np.array([scores_dict.get(int(aid), 0.0) for aid in inview_ids], dtype=np.float32)
 
         # Record overall
         y_true_all.append(labels)
@@ -131,6 +139,22 @@ def evaluate_retriever_pipeline(
 
     scoring_time = time.time() - t0
     print(f"Scoring completed in {scoring_time:.2f}s ({len(y_true_all)} impressions).")
+
+    # --- Phase 1 diagnostic counters ---
+    if retriever_type == "emb":
+        inview_hit_rate = (
+            retriever.inview_hits / retriever.inview_total
+            if retriever.inview_total > 0 else float("nan")
+        )
+        norm_guard_rate = (
+            retriever.norm_guard_fallbacks / retriever.total_user_vecs_built
+            if retriever.total_user_vecs_built > 0 else float("nan")
+        )
+        print(f"\n--- Phase 1 Diagnostic Counters ---")
+        print(f"  Inview lookup hit rate : {retriever.inview_hits}/{retriever.inview_total} "
+              f"({100*inview_hit_rate:.2f}% found in index)")
+        print(f"  Norm-guard fallback rate: {retriever.norm_guard_fallbacks}/{retriever.total_user_vecs_built} "
+              f"({100*norm_guard_rate:.2f}% of user vectors fell back to global_mean)")
 
     # 1. Overall Accuracy Metrics
     v_true, v_pred = filter_valid_samples(y_true_all, y_pred_all)

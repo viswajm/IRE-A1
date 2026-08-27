@@ -14,13 +14,17 @@ def verify_temporal_boundary(train_df: pl.DataFrame, val_df: pl.DataFrame, datas
         print(f"[{dataset_name}] Warning: {overlap_count} val impressions have timestamps < max train time.")
 
 def compute_user_warmth(train_df: pl.DataFrame, cold_thresh: int = 3, warm_thresh: int = 10) -> pl.DataFrame:
-    # Compute user history length strictly from training interactions
+    # Fix S5: warmth is based on total training impressions per user (how many times they appeared
+    # in training), not on the history length at their first impression. The old approach using
+    # article_id_fixed.list.len().first() measured cold-start proxy wrongly: a user who appeared
+    # in many training impressions but had a short history at their *first* impression was
+    # classified as cold despite being a high-engagement user.
     warmth_df = train_df.group_by("user_id").agg([
-        pl.col("article_id_fixed").list.len().first().alias("history_len")
+        pl.count().alias("impression_count")
     ]).with_columns([
-        pl.when(pl.col("history_len") <= cold_thresh)
+        pl.when(pl.col("impression_count") <= cold_thresh)
         .then(pl.lit("cold"))
-        .when(pl.col("history_len") > warm_thresh)
+        .when(pl.col("impression_count") > warm_thresh)
         .then(pl.lit("warm"))
         .otherwise(pl.lit("mid"))
         .alias("warmth")

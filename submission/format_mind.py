@@ -3,7 +3,7 @@ import os
 import sys
 import zipfile
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 # Ensure project root is in sys.path when script is executed directly
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 from tqdm import tqdm
 
-from ebrec.utils._python import rank_predictions_by_score, write_submission_file
+from ebrec.utils._python import rank_predictions_by_score
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
 
@@ -21,7 +21,11 @@ def parse_mind_nid(nid: str) -> int:
         return int(nid[1:])
     return int(nid)
 
-def generate_mind_predictions(retriever_type: str = "bm25", batch_size: int = 10000):
+def generate_mind_predictions(
+    retriever_type: str = "bm25",
+    batch_size: int = 10000,
+    out_dir_str: str = "outputs/predictions",
+):
     parquet_path = Path("data/raw/mind/large_test/behaviors.parquet")
     tsv_path = Path("data/raw/mind/large_test/behaviors.tsv")
 
@@ -30,10 +34,10 @@ def generate_mind_predictions(retriever_type: str = "bm25", batch_size: int = 10
         print("Please download and unzip MINDlarge_test.zip to generate leaderboard predictions.")
         return
 
-    out_dir = Path("outputs/predictions")
+    out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
-    raw_pred_txt = out_dir / f"prediction_mind_{retriever_type}.txt"
-    zip_pred_file = out_dir / f"prediction_mind_{retriever_type}.zip"
+    raw_pred_txt = out_dir / "predictions.txt"
+    zip_pred_file = out_dir / f"predictions_mind_{retriever_type}.zip"
 
     print(f"\n=== Generating MIND Codabench Predictions ({retriever_type.upper()}) ===")
     if retriever_type == "bm25":
@@ -68,39 +72,61 @@ def generate_mind_predictions(retriever_type: str = "bm25", batch_size: int = 10
             histories = batch_df["history"].fill_null("").to_list()
             imprssns = batch_df["impressions"].fill_null("").to_list()
 
-            for imp_id, hist_str, imp_str in zip(imp_ids, histories, imprssns):
-                # Parse history and inview
-                hist_ids = [parse_mind_nid(x) for x in hist_str.strip().split()] if hist_str.strip() else []
-                inview_ids = [parse_mind_nid(x.split("-")[0]) for x in imp_str.strip().split()] if imp_str.strip() else []
+            parsed_histories = [
+                [parse_mind_nid(x) for x in hist_str.strip().split()] if hist_str.strip() else []
+                for hist_str in histories
+            ]
+            parsed_inviews = [
+                [parse_mind_nid(x.split("-")[0]) for x in imp_str.strip().split()] if imp_str.strip() else []
+                for imp_str in imprssns
+            ]
 
-                if not inview_ids:
-                    continue
+            if retriever_type == "emb":
+                rank_strings = retriever.rank_inviews_batch(parsed_histories, parsed_inviews, max_hist_len=30)
+                lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
+                f.writelines(lines)
+                total_written += len(lines)
+            else:
+                for imp_id, hist_ids, inview_ids in zip(imp_ids, parsed_histories, parsed_inviews):
+                    if not inview_ids:
+                        f.write(f"{imp_id} []\n")
+                        total_written += 1
+                        continue
 
-                if retriever_type == "bm25":
                     query = retriever.build_query_from_history(hist_ids)
                     scores_dict = retriever.score_inview(query, inview_ids)
-                else:
-                    user_vec = retriever.build_user_vector(hist_ids)
-                    scores_dict = retriever.score_inview(user_vec, inview_ids)
+                    scores_arr = [scores_dict.get(aid, 0.0) for aid in inview_ids]
+                    ranks = rank_predictions_by_score(scores_arr)
+                    ranks_str = "[" + ",".join(map(str, ranks)) + "]"
+                    f.write(f"{imp_id} {ranks_str}\n")
+                    total_written += 1
 
-                scores_arr = [scores_dict.get(aid, 0.0) for aid in inview_ids]
-                ranks = rank_predictions_by_score(scores_arr)
-                ranks_str = "[" + ",".join(map(str, ranks)) + "]"
-                f.write(f"{imp_id} {ranks_str}\n")
-                total_written += 1
-                if total_written % 50000 == 0:
-                    print(f"Generated {total_written:,} predictions...", end="\r", flush=True)
+            if total_written % 100000 == 0:
+                print(f"Generated {total_written:,} predictions...", end="\r", flush=True)
 
-    print(f"\nGenerated {total_written:,} predictions. Zipping submission...") 
+    print(f"\nGenerated {total_written:,} predictions. Writing zip archive...")
     with zipfile.ZipFile(zip_pred_file, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(raw_pred_txt, arcname="prediction.txt")
-    print(f"MIND submission package ready: {zip_pred_file}")
+
+    with zipfile.ZipFile(zip_pred_file, "r") as zf:
+        names = zf.namelist()
+        assert names == ["prediction.txt"], f"Invalid zip contents: {names}"
+
+    print(f"✓ MIND submission package ready: {zip_pred_file}")
+    print(f"  Archive contains: {names}")
+    print(f"  Total lines written: {total_written:,}")
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Generate Codabench submission zip for MIND")
     parser.add_argument("--retriever", choices=["bm25", "emb"], default="bm25")
+    parser.add_argument("--batch_size", type=int, default=20000)
+    parser.add_argument("--out_dir", type=str, default="outputs/predictions")
     args = parser.parse_args()
-    generate_mind_predictions(retriever_type=args.retriever)
+    generate_mind_predictions(
+        retriever_type=args.retriever,
+        batch_size=args.batch_size,
+        out_dir_str=args.out_dir,
+    )
 
 if __name__ == "__main__":
     main()

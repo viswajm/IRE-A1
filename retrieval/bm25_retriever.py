@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import time
 from pathlib import Path
 from typing import List, Dict, Tuple, Optional
@@ -7,6 +8,9 @@ import numpy as np
 import polars as pl
 import yaml
 import bm25s
+
+# Token pattern matching bm25s default tokenization at index-build time
+_BM25_TOKEN_PATTERN = re.compile(r"(?u)\b\w\w+\b")
 
 class BM25Retriever:
     def __init__(self, config_path: str):
@@ -33,10 +37,10 @@ class BM25Retriever:
             articles_df["title"].fill_null("").to_list()
         ))
 
-    def build_query_from_history(self, history_ids: List[int], max_items: int = 5) -> str:
+    def build_query_from_history(self, history_ids: Optional[List[int]], max_items: int = 5) -> str:
         if not history_ids:
             return ""
-        recent_ids = history_ids[-max_items:]
+        recent_ids = [aid for aid in history_ids[-max_items:] if aid is not None and aid != 0]
         titles = [self.title_lookup[aid] for aid in recent_ids if aid in self.title_lookup and self.title_lookup[aid]]
         return " ".join(titles).strip()
 
@@ -55,29 +59,38 @@ class BM25Retriever:
         return candidate_ids, scores_list
 
     def score_inview(self, query: str, inview_ids: List[int]) -> Dict[int, float]:
-        """Mode B: Fast per-candidate BM25 scoring for impression re-ranking"""
-        if not query.strip() or not inview_ids:
-            return {aid: 0.0 for aid in inview_ids}
+        """Mode B: Fast per-candidate BM25 scoring for impression re-ranking.
 
-        # Filter query words that exist in vocabulary
-        words = [w for w in query.lower().split() if w in self.index.vocab_dict]
+        Fix S9: uses the same regex token pattern as bm25s at index-build time
+        (r'(?u)\\b\\w\\w+\\b', lowercase) instead of naive split(), so query tokens
+        are consistent with the indexed vocabulary.
+        Fix S1: explicit int cast on inview article IDs for Polars type safety.
+        """
+        if not query.strip() or not inview_ids:
+            return {int(aid): 0.0 for aid in inview_ids}
+
+        # Fix S9: use the same tokenization regex bm25s uses at index time
+        words = [w for w in _BM25_TOKEN_PATTERN.findall(query.lower()) if w in self.index.vocab_dict]
         if not words:
-            return {aid: 0.0 for aid in inview_ids}
+            return {int(aid): 0.0 for aid in inview_ids}
 
         try:
             all_scores = self.index.get_scores(words)
         except Exception:
-            return {aid: 0.0 for aid in inview_ids}
+            return {int(aid): 0.0 for aid in inview_ids}
 
         scores_out = {}
         for aid in inview_ids:
-            doc_idx = self.article_id_to_idx.get(aid)
+            # Fix S1: explicit int cast for Polars type robustness
+            aid_int = int(aid)
+            doc_idx = self.article_id_to_idx.get(aid_int)
             if doc_idx is None:
-                scores_out[aid] = 0.0
+                scores_out[aid_int] = 0.0
             else:
-                scores_out[aid] = float(all_scores[doc_idx])
+                scores_out[aid_int] = float(all_scores[doc_idx])
 
         return scores_out
+
 
 def evaluate_bm25_recall(config_path: str, max_impressions: Optional[int] = 5000):
     with open(config_path) as f:

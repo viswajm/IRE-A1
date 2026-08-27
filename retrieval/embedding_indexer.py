@@ -26,22 +26,40 @@ def build_ebnerd_embeddings(config: Dict[str, Any], index_dir: Path):
     d = config["embeddings"]["dimension"]
     zero_vec = np.zeros(d, dtype=np.float32)
 
+    # --- Phase 1 instrumentation: count missing BERT embeddings ---
+    missing = 0
+    total = 0
+
     for aid in articles_df["article_id"].to_list():
-        vec = emb_lookup.get(aid, zero_vec)
+        total += 1
+        vec = emb_lookup.get(aid)
+        if vec is None:
+            missing += 1
+            vec = zero_vec
         article_ids.append(aid)
         emb_list.append(vec)
+
+    print(f"[embedding_indexer] {missing}/{total} articles ({100*missing/total:.1f}%) had no BERT embedding")
 
     emb_matrix = np.array(emb_list, dtype=np.float32)
     print(f"[EB-NeRD] Embedding matrix shape: {emb_matrix.shape}")
 
-    # L2-normalize
+    # Mean-centering fix: subtract corpus mean before L2 normalization to resolve BERT embedding anisotropy
+    valid_mask = np.linalg.norm(emb_matrix, axis=1) > 1e-7
+    if valid_mask.sum() > 0:
+        corpus_mean = np.mean(emb_matrix[valid_mask], axis=0, keepdims=True)
+        emb_matrix[valid_mask] = emb_matrix[valid_mask] - corpus_mean
+        print(f"[embedding_indexer] Mean-centered {int(valid_mask.sum())}/{len(emb_matrix)} valid article embeddings")
+
+    # L2-normalize centered embeddings
     norms = np.linalg.norm(emb_matrix, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     emb_matrix = emb_matrix / norms
 
-    # Compute global mean for cold start fallback
-    global_mean = np.mean(emb_matrix, axis=0)
+    # Compute global mean over normalized centered embeddings for cold start fallback
+    global_mean = np.mean(emb_matrix[valid_mask], axis=0)
     global_mean /= (np.linalg.norm(global_mean) + 1e-9)
+    print(f"[embedding_indexer] Global mean computed from {int(valid_mask.sum())}/{len(emb_matrix)} valid embeddings")
 
     # Build FAISS exact inner-product index
     index = faiss.IndexFlatIP(d)
