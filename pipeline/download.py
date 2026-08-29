@@ -86,6 +86,14 @@ def download_ebnerd_large_test(raw_dir: Path = Path("data/raw/ebnerd")):
     if not (testset_dir / "behaviors.parquet").exists():
         download_file("https://ebnerd-dataset.s3.eu-west-1.amazonaws.com/ebnerd_testset.zip", zip_file)
         extract_archive(zip_file, testset_dir)
+        # If extracted inside nested subfolders (e.g. testset/ebnerd_testset/test or testset/test), hoist files
+        nested_candidates = list(testset_dir.glob("**/behaviors.parquet"))
+        if nested_candidates and nested_candidates[0].parent != testset_dir:
+            nested_parent = nested_candidates[0].parent
+            for item in nested_parent.iterdir():
+                dest = testset_dir / item.name
+                if not dest.exists():
+                    shutil.move(str(item), str(dest))
     else:
         print("EB-NeRD large testset already prepared.")
 
@@ -96,6 +104,14 @@ def download_mind_large_test(raw_dir: Path = Path("data/raw/mind")):
     if not (large_test_dir / "behaviors.tsv").exists():
         download_file("https://mind201910.blob.core.windows.net/mind/MINDlarge_test.zip", zip_file)
         extract_archive(zip_file, large_test_dir)
+        # If extracted inside nested subfolder (e.g. large_test/MINDlarge_test), hoist files
+        nested_dir = large_test_dir / "MINDlarge_test"
+        if nested_dir.exists() and nested_dir.is_dir():
+            for item in nested_dir.iterdir():
+                dest = large_test_dir / item.name
+                if not dest.exists():
+                    shutil.move(str(item), str(dest))
+            shutil.rmtree(nested_dir, ignore_errors=True)
     else:
         print("MIND large testset already prepared.")
 
