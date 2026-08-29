@@ -79,11 +79,47 @@ def download_ebnerd_small(raw_dir: Path = Path("data/raw/ebnerd")):
     else:
         print("EB-NeRD BERT embeddings already prepared.")
 
+def download_ebnerd_large_test(raw_dir: Path = Path("data/raw/ebnerd")):
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    zip_file = raw_dir / "ebnerd_testset.zip"
+    testset_dir = raw_dir / "testset"
+    if not (testset_dir / "behaviors.parquet").exists():
+        download_file("https://ebnerd-dataset.s3.eu-west-1.amazonaws.com/ebnerd_testset.zip", zip_file)
+        extract_archive(zip_file, testset_dir)
+    else:
+        print("EB-NeRD large testset already prepared.")
+
+def download_mind_large_test(raw_dir: Path = Path("data/raw/mind")):
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    zip_file = raw_dir / "MINDlarge_test.zip"
+    large_test_dir = raw_dir / "large_test"
+    if not (large_test_dir / "behaviors.tsv").exists():
+        download_file("https://mind201910.blob.core.windows.net/mind/MINDlarge_test.zip", zip_file)
+        extract_archive(zip_file, large_test_dir)
+    else:
+        print("MIND large testset already prepared.")
+
 def main():
-    print("=== Downloading MIND Small ===")
-    download_mind_small()
-    print("\n=== Downloading EB-NeRD Small & BERT Embeddings ===")
-    download_ebnerd_small()
+    import argparse
+    parser = argparse.ArgumentParser(description="Download dataset archives for IRE Assignment 1")
+    parser.add_argument("--include-large-test", action="store_true", help="Download large test sets for Codabench submission")
+    parser.add_argument("--dataset", choices=["all", "mind", "ebnerd"], default="all", help="Target dataset to download")
+    args = parser.parse_args()
+
+    if args.dataset in ["all", "mind"]:
+        print("=== Downloading MIND Small ===")
+        download_mind_small()
+        if args.include_large_test:
+            print("\n=== Downloading MIND Large Testset ===")
+            download_mind_large_test()
+
+    if args.dataset in ["all", "ebnerd"]:
+        print("\n=== Downloading EB-NeRD Small & BERT Embeddings ===")
+        download_ebnerd_small()
+        if args.include_large_test:
+            print("\n=== Downloading EB-NeRD Large Testset ===")
+            download_ebnerd_large_test()
+
     print("\n=== Data download completed successfully ===")
 
 if __name__ == "__main__":

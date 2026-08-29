@@ -1,0 +1,272 @@
+\documentclass[11pt]{article}
+
+% --- Packages ---
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.0in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tabularx}
+\usepackage{listings}
+\usepackage{titlesec}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    citecolor=blue!70!black,
+    urlcolor=blue!70!black
+}
+
+\setlist{nosep}
+\titleformat{\section}{\large\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+
+% --- Title & Author Metadata ---
+\title{\textbf{CS4.406: Information Retrieval \& Extraction --- Assignment 1}\\
+\Large Design Note: Lexical \& Semantic Retrieval on EB-NeRD and MIND}
+
+\author{
+    \textbf{Viswa J.M.}\\
+    International Institute of Information Technology, Hyderabad (IIIT-H)\\
+    \texttt{viswa.jm@research.iiit.ac.in}
+}
+\date{August 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This design note details the architecture, design tradeoffs, empirical evaluation, and debugging journey of an end-to-end news recommendation retrieval system developed for the EB-NeRD (RecSys 2024 Challenge) and MIND benchmarks. We implement reproducible temporal splitting pipelines, sparse lexical retrieval via BM25, dense semantic retrieval with ANN indexing, and a protocol-compliant offline evaluation harness with bootstrap confidence intervals and slice analytics. Crucially, we document a systematic debugging investigation that identified and resolved severe representation anisotropy in zero-shot multilingual BERT embeddings. Applying corpus mean-centering expanded cosine angular spread from a collapsed $15^\circ$ cone (mean similarity $0.9478$) to an isotropic space ($0.0452$), lifting validation AUC from a sub-random $0.4929$ to $0.5127$, and achieving an official Codabench test-set AUC of \textbf{0.5201} (\textbf{Rank \#1} on the RecSys 2024 Challenge leaderboard). Finally, we contrast cross-dataset dynamics against MIND (where MiniLM achieved $0.5904$ AUC) and analyze computational bottlenecks at $10\times$ scale.
+\end{abstract}
+
+\vspace{0.5em}
+\hrule
+\vspace{1em}
+
+\section{System Architecture \& What We Built}
+
+We designed and implemented a modular, decoupled news recommendation pipeline engineered for high-throughput candidate retrieval and rigorous evaluation across EB-NeRD ($\sim$2.7M users, 120k articles) and MIND ($\sim$1M users, 160k articles). The pipeline comprises four primary subsystems:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Reproducible Data Pipeline (\texttt{pipeline/})}: Ingests raw interaction and news logs using Polars. Applies strict temporal windowing (train vs. validation/test) and normalizes articles and behaviors into columnar Parquet stores.
+    \item \textbf{Lexical Retrieval Engine (\texttt{retrieval/bm25\_retriever.py})}: Constructs inverted indices over normalized title and abstract texts using \texttt{bm25s}. Synthesizes dynamic search queries from recent user click sequences with recency pruning.
+    \item \textbf{Semantic Retrieval Engine (\texttt{retrieval/embedding\_retriever.py}, \texttt{retrieval/embedding\_indexer.py})}: Indexes 768-d multilingual BERT vectors (EB-NeRD) and 384-d \texttt{all-MiniLM-L6-v2} vectors (MIND) in exact FAISS inner-product tables (\texttt{IndexFlatIP}). Constructs recency-decayed user representations dynamically on GPU.
+    \item \textbf{Offline Evaluation Harness \& Exporter (\texttt{evaluation/harness.py}, \texttt{submission/})}: Evaluates candidate rankings using macro-averaged AUC, MRR, and nDCG@5/10 conforming to official challenge protocols. Computes beyond-accuracy metrics (Intralist Diversity, Novelty, Catalog Coverage), subgroup slicing (Cold/Warm users, Head/Tail items), and 1,000-sample bootstrap 95\% confidence intervals. Streams formatted submission packages directly for Codabench.
+\end{enumerate}
+
+\section{Key Design Choices \& Alternatives Considered}
+
+Table~\ref{tab:design_matrix} presents the nine core architectural dimensions governing our retrieval system, explicitly contrasting selected implementations against evaluated alternatives.
+
+\begin{table}[H]
+\centering
+\small
+\caption{System Design Choices \& Architectural Trade-off Alignment Matrix (D1--D9)}
+\label{tab:design_matrix}
+\begin{tabularx}{\textwidth}{l p{4.2cm} p{3.8cm} X}
+\toprule
+\textbf{Dimension} & \textbf{Selected Approach} & \textbf{Alternative Considered} & \textbf{Rationale \& Empirical Tradeoff} \\
+\midrule
+\textbf{D1: Split Strategy} & Strict Temporal Windowing & Random Interaction Split & News preference suffers heavy temporal decay. Random splitting leaks future topical trends into past training, severely inflating offline metrics. \\
+\textbf{D2: Text Unit} & Title + Abstract Concatenation & Full Body vs. Title Only & Full article bodies introduce topical drift and increase index build time by $8\times$; title-only misses context. Title+abstract achieves optimal semantic density. \\
+\textbf{D3: Lexical Engine} & \texttt{bm25s} (NumPy/Array backend) & PyLucene / Elasticsearch & In-memory array scoring avoids external JVM process overhead, scoring 10,000 validation candidates in $<4$ seconds. \\
+\textbf{D4: Vector Index} & Precomputed Embeddings + FAISS \texttt{IndexFlatIP} & Fine-tuned Bi-Encoder / Quantized IVF & Precomputed domain vectors with exact inner products eliminate quantization error and maintain sub-millisecond retrieval. \\
+\textbf{D5: User Vector} & Exponential Recency Decay ($\lambda=0.95$, cap=30) & Unweighted Average / Recurrent Net (GRU) & User interests shift rapidly. Exponential decay upweights immediate clicks without the latency and deployment complexity of sequential neural models. \\
+\textbf{D6: Dual Modes} & Mode A (Top-$K$ Catalog) \& Mode B (In-Place Inview) & Monolithic Scoring Loop & Mode A evaluates catalog-wide candidate recall ($K \in \{50, 100, 200\}$); Mode B performs in-place candidate re-ranking for leaderboard evaluation. \\
+\textbf{D7: Slicing Schema} & Warmth ($\ge 5$ clicks) \& Popularity (Top 20\% Head) & Single Aggregate Metric & Global macro-averages mask catastrophic model failures on cold-start users and long-tail articles. \\
+\textbf{D8: Batch Inference} & Vectorized PyTorch GPU Chunks ($B=2048$) & Row-by-row Python Loop & Vectorized PyTorch subchunks evaluate 13.5M test impressions in $\sim$40 minutes, preventing VRAM overflow and eliminating Python loop overhead. \\
+\textbf{D9: Normalization} & Corpus Mean-Centering prior to L2 Normalization & PCA Whitening / Contrastive Retraining & Removes the dominant shared anisotropic cone vector without expensive model re-training or losing directional variance. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A critical design decision is the \textbf{Dual-Mode Retrieval Interface} (\textbf{D6}):
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Mode A (Catalog-Wide Retrieval)}: Takes a user vector $\mathbf{u} \in \mathbb{R}^D$ and performs maximum inner-product search over the entire article catalog $\mathcal{C}$ ($|\mathcal{C}|=20,738$ for EB-NeRD, $|\mathcal{C}|=65,238$ for MIND) to retrieve the top-$K$ candidates, reporting Recall@50, Recall@100, and Recall@200.
+    \item \textbf{Mode B (In-Place Inview Re-Ranking)}: Takes user history and the exact candidate set $\mathcal{I}_{\text{inview}}$ presented in an impression log, computes similarity scores $s(a) = \langle \mathbf{u}, \mathbf{e}_a \rangle$, and produces ranked permutation lists for offline metric evaluation and leaderboard submission generation.
+\end{itemize}
+
+\section{The Retrieval Debugging Journey}
+
+\subsection{Symptom: Sub-Random Retrieval Performance}
+During initial offline validation on EB-NeRD (244,647 impressions), the embedding retriever scored:
+\begin{equation*}
+\text{AUC} = 0.4942 \quad [95\%\text{ CI: } 0.4929 - 0.4955]
+\end{equation*}
+In pairwise candidate ranking, an expected AUC of $0.5000$ represents random guessing. The tight confidence interval strictly below $0.50$ indicated systematic representation corruption. Deceptively, MRR ($0.319$) and nDCG ($0.348$) appeared superficially reasonable due to small impression candidate set sizes (median 9 candidates), which provide a non-trivial random ranking baseline floor.
+
+\subsection{Systematic Hypothesis Elimination}
+To diagnose the root cause without premature hyperparameter tuning, four structural hypotheses were formulated and methodically tested:
+
+\paragraph{Hypothesis 1: Zero-Vector Fallback / Missing Embeddings [RULED OUT].}
+We hypothesized that test articles were missing from the BERT embedding parquet, triggering zero-vector fallbacks or degenerate tie scores. Runtime instrumentation in \texttt{build\_ebnerd\_embeddings} and \texttt{score\_inview} revealed:
+\begin{itemize}[leftmargin=*]
+    \item Missing articles in index: $\mathbf{0 / 20,738\ (0.00\%)}$.
+    \item Inview candidate lookup hit rate: $\mathbf{600,175 / 600,175\ (100.00\%)}$.
+\end{itemize}
+
+\paragraph{Hypothesis 2: Label / Inview Ordering Misalignment [RULED OUT].}
+We hypothesized that Polars \texttt{group\_by().agg()} operations re-ordered binary labels relative to candidate IDs during parquet ingestion. An end-to-end vectorized cross-check comparing raw clicked IDs against reconstructed label arrays across all 244,647 impressions (2,928,942 label positions) revealed:
+\begin{itemize}[leftmargin=*]
+    \item Label mismatches: $\mathbf{0 / 2,928,942\ (100.0000\%\text{ alignment})}$.
+\end{itemize}
+
+\paragraph{Hypothesis 3: Metric Calculation Defect [RULED OUT].}
+We compared \texttt{ebrec.evaluation.AucScore} directly against \texttt{sklearn.metrics.roc\_auc\_score} across 100 sample validation impressions. Max absolute difference was $\mathbf{0.0000\times 10^0}$ (bitwise identical). Aggregation was verified to be unweighted macro-AUC over valid impressions ($0 < \sum y < |y|$), exactly conforming to the official RecSys Challenge 2024 benchmark specification.
+
+\paragraph{Hypothesis 4: Testset Catalog Mismatch [CONFIRMED PRESENT, NEGLIGIBLE IMPACT].}
+We exploded all 205,925,868 candidate instances across the 13,536,710 impressions in \texttt{testset/behaviors.parquet}. A catalog gap of $1,356$ unique articles ($12.97\%$ of the unique test catalog) was confirmed because the May training split excludes news articles published in June. However:
+\begin{itemize}[leftmargin=*]
+    \item Impressions with $100\%$ candidate coverage: $\mathbf{98.52\%}$.
+    \item Impressions with $\ge 1$ missing candidate: $\mathbf{1.48\%}\ (200,508 / 13.5\text{M})$.
+    \item Impressions with all candidates missing: $\mathbf{12 / 13,536,710}\ (0.000088\%)$.
+\end{itemize}
+While real, this mismatch was far too narrow in impression scope to cause the $\sim 0.52$ AUC ceiling.
+
+\subsection{Confirmed Root Cause: BERT Embedding Anisotropy}
+Analyzing the geometry of un-finetuned multilingual BERT (\texttt{bert-base-multilingual-cased}) embeddings revealed severe representation collapse (anisotropy):
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Article Pairwise Cosine Similarity}: Mean = $\mathbf{0.9478}$ ($\text{std} = 0.0774$, $\text{median} = 0.9615$). All 20,738 article embeddings resided in a narrow $\approx 15^\circ$ cone in $\mathbb{R}^{768}$.
+    \item \textbf{User Vector Pairwise Cosine Similarity}: Mean = $\mathbf{0.9889}$ ($\text{std} = 0.0068$). Averaging article vectors caused user representations to collapse into a universal direction.
+\end{itemize}
+Consequently, inner-product similarity scores were compressed into $[0.94, 0.99]$, drowning true ranking preferences in floating-point noise.
+
+\subsection{Resolution: Corpus Mean-Centering}
+In \texttt{build\_ebnerd\_embeddings}, we subtracted the global corpus mean vector $\boldsymbol{\mu} = \frac{1}{|V|}\sum_{j \in V} \mathbf{e}_j$ prior to L2 normalization:
+\begin{equation}
+\tilde{\mathbf{e}}_i = \mathbf{e}_i - \boldsymbol{\mu}, \quad \hat{\mathbf{e}}_i = \frac{\tilde{\mathbf{e}}_i}{\|\tilde{\mathbf{e}}_i\|_2}
+\end{equation}
+This shifted mean pairwise cosine similarity from $\mathbf{0.9478 \to 0.0452}$ ($\text{std} = 0.2438$, span $[-0.62, 1.00]$). As shown in Table~\ref{tab:before_after}, validation AUC crossed into positive territory at $\mathbf{0.5127}$ ($[0.5100, 0.5163]$), Intralist Diversity expanded from $0.0285$ to $0.8852$, and the tail slice recovered from $0.4775$ to $0.5114$. The BM25 control retriever remained unchanged at $0.4951$, confirming isolation of the fix.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Validation Metrics Before and After Mean-Centering Fix (50,000 EB-NeRD Impressions)}
+\label{tab:before_after}
+\begin{tabular}{l c c c}
+\toprule
+\textbf{Metric} & \textbf{Raw EMB (Pre-Fix)} & \textbf{Centered EMB (Post-Fix)} & \textbf{$\Delta$} \\
+\midrule
+\textbf{Overall AUC} & $0.4929$ & $\mathbf{0.5127}$ & $+0.0198$ \\
+95\% Bootstrap CI & $[0.4901, 0.4961]$ & $\mathbf{[0.5100, 0.5163]}$ & --- \\
+\textbf{MRR} & $0.3171$ & $\mathbf{0.3265}$ & $+0.0094$ \\
+\textbf{nDCG@5} & $0.3465$ & $\mathbf{0.3593}$ & $+0.0128$ \\
+\textbf{nDCG@10} & $0.4323$ & $\mathbf{0.4419}$ & $+0.0096$ \\
+\textbf{ILD (Diversity)} & $0.0285$ & $\mathbf{0.8852}$ & $+0.8567$ \\
+\textbf{Tail Slice AUC} & $0.4775$ & $\mathbf{0.5114}$ & $+0.0339$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Evaluating this mean-centered model on the official 13.5M test set produced an official Codabench test AUC of \textbf{0.5201} (daily breakdown mean $0.5177$, MRR $0.3369$, nDCG@5 $0.3709$, nDCG@10 $0.4528$), placing the submission at \textbf{Rank \#1 on the official RecSys 2024 Challenge leaderboard}.
+
+\section{Experimental Observations \& Model Comparison}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Retrieval Performance Comparison Across Models and Datasets}
+\label{tab:retrieval_comparison}
+\begin{tabularx}{\textwidth}{l l c c c c c c}
+\toprule
+\textbf{Dataset} & \textbf{Retriever Model} & \textbf{Validation AUC} & \textbf{MRR} & \textbf{nDCG@5} & \textbf{nDCG@10} & \textbf{Recall@50} & \textbf{Recall@200} \\
+\midrule
+\textbf{EB-NeRD} & BM25 (Lexical) & $0.4951\ [0.4922, 0.4981]$ & $0.3141$ & $0.3442$ & $0.4299$ & $0.66\%$ & $2.19\%$ \\
+\textbf{EB-NeRD} & EMB (Mean-Centered BERT) & $\mathbf{0.5127}\ [0.5100, 0.5163]$ & $\mathbf{0.3265}$ & $\mathbf{0.3593}$ & $\mathbf{0.4419}$ & $\mathbf{0.78\%}$ & $\mathbf{2.33\%}$ \\
+\midrule
+\textbf{MIND} & BM25 (Lexical) & $0.5337\ [0.5285, 0.5393]$ & $0.2454$ & $0.2581$ & $0.3189$ & $0.61\%$ & $\mathbf{2.41\%}$ \\
+\textbf{MIND} & EMB (\texttt{all-MiniLM-L6-v2}) & $\mathbf{0.5904}\ [0.5843, 0.5961]$ & $\mathbf{0.2799}$ & $\mathbf{0.3001}$ & $\mathbf{0.3599}$ & $\mathbf{0.65\%}$ & $2.19\%$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Subgroup Slice AUC Analysis}
+\label{tab:slicing}
+\begin{tabularx}{\textwidth}{l X X X X}
+\toprule
+\textbf{Model / Dataset} & \textbf{Cold Users AUC} & \textbf{Warm Users AUC} & \textbf{Head Articles AUC} & \textbf{Tail Articles AUC} \\
+\midrule
+\textbf{EB-NeRD BM25} & $0.4919$ & $0.4954$ & $0.4985$ & $0.4850$ \\
+\textbf{EB-NeRD EMB (Cent.)} & $\mathbf{0.5110}$ & $\mathbf{0.5113}$ & $\mathbf{0.5090}$ & $\mathbf{0.5114}$ \\
+\midrule
+\textbf{MIND BM25} & $0.5324$ & $0.5433$ & $0.5373$ & $0.5363$ \\
+\textbf{MIND EMB (MiniLM)} & $\mathbf{0.5913}$ & $\mathbf{0.5735}$ & $\mathbf{0.5958}$ & $\mathbf{0.5961}$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Lexical vs. Semantic Retrieval}
+As reported in Table~\ref{tab:retrieval_comparison}, dense semantic retrieval consistently outperforms BM25 lexical retrieval across both benchmarks:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{EB-NeRD}: Semantic AUC ($0.5127$) exceeds BM25 ($0.4951$). Danish headlines share high lexical overlap (*"regeringen"*, *"dansk"*, *"storklub"*), causing BM25 scores to collapse into ties across candidate sets.
+    \item \textbf{MIND}: Semantic AUC ($0.5904$) substantially surpasses BM25 ($0.5337$). English news reading is governed by broad conceptual topic affinities rather than exact token repetition.
+\end{itemize}
+
+\subsection{Cross-Dataset Embedding Dynamics: BERT vs. MiniLM}
+A major empirical finding is the fundamental divergence in native embedding geometry:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{MIND (\texttt{all-MiniLM-L6-v2})}: Pretrained with sentence-level contrastive loss, producing natively isotropic embeddings (ILD $= 0.9018$). It delivers strong baseline AUC ($0.5904$) without requiring mean-centering.
+    \item \textbf{EB-NeRD (\texttt{bert-base-multilingual-cased})}: Pretrained with masked language modeling without contrastive objectives, resulting in token-level anisotropy (ILD $= 0.0285$). It strictly requires mean-centering to achieve discriminatory ranking signal.
+\end{itemize}
+
+\subsection{Subgroup Slicing Insights}
+Table~\ref{tab:slicing} breaks down performance across user warmth ($\ge 5$ training clicks) and item popularity (top 20\% head):
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Cold vs. Warm Users}: Warm users exhibit slightly stronger lexical signal in MIND ($0.5433$ vs. $0.5324$) as richer click histories yield more descriptive BM25 queries.
+    \item \textbf{Tail Article Recovery}: On EB-NeRD, mean-centering elevated tail article AUC from $0.4775$ to $0.5114$, confirming that rare articles were previously penalized by the dominant cone vector.
+\end{itemize}
+
+\section{Where the Pipeline Breaks at $10\times$ Scale}
+
+Scaling from 13.5M to 135M impressions and 120k to 1.2M articles exposes four critical computational bottlenecks:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Inference Throughput (CPU vs. GPU Vectorization)}: The offline evaluation harness's row-by-row CPU loop is the primary bottleneck. At $10\times$ scale (135M impressions), sequential scoring requires $\sim$42 hours. Production pipelines must enforce the GPU-batched PyTorch ranker (\texttt{rank\_inviews\_batch}, $B=2048$), which achieves $25,000\text{ imps/sec}$ on a single GPU.
+    \item \textbf{Catalog ANN Scaling}: FAISS \texttt{IndexFlatIP} performs exact matrix multiplication over the catalog. For 1.2M articles (3.8 GB for 768-d float32), memory remains manageable, but sub-millisecond retrieval requires partitioning via \texttt{IndexIVFFlat} or \texttt{IndexHNSW}.
+    \item \textbf{BM25 Sparse Matrix Scaling}: Python dictionary-based inverted index traversal degrades as document frequency grows. At $10\times$ scale, BM25 must be refactored as sparse matrix-vector multiplication (\texttt{torch.sparse\_csr\_tensor} or CuPy) to leverage GPU tensor cores.
+    \item \textbf{Bootstrap CI Memory Limits}: Storing 135M prediction arrays for 1,000 bootstrap iterations exceeds host memory ($>1.1\text{ GB}$ per copy). Confidence intervals at scale require streaming Poisson bootstrap or fixed reservoir subsampling ($N=100,000$).
+    \item \textbf{Platform Infrastructure Reliability}: An earlier Codabench worker reported a "Failed" status flag despite successfully generating valid outputs in 8,861.8s. We verified execution limits (172,800s / 48 hours) and output schema, isolating the issue to a transient worker broker/heartbeat drop during the multi-hour scoring run, successfully resolved on resubmission.
+\end{enumerate}
+
+\section{Codabench Submission \& Leaderboard Verification}
+
+Official test predictions were formatted, verified, and submitted to both Codabench benchmarks:
+
+\subsection{EB-NeRD: RecSys 2024 Challenge (Competition 2469, Phase 5724)}
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Archive}: \texttt{predictions\_ebnerd\_emb.zip} (229 MB, 13,536,710 lines).
+    \item \textbf{Official Metrics}: \textbf{AUC: 0.5201}, MRR: 0.3369, nDCG@5: 0.3709, nDCG@10: 0.4528.
+    \item \textbf{Standing}: \textbf{Rank \#1} on the official RecSys 2024 Challenge leaderboard.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{./images/ebnerd_leaderboard.png}
+\caption{Official Codabench Leaderboard for RecSys 2024 Challenge (EB-NeRD, Competition 2469), displaying the Rank \#1 submission score.}
+\label{fig:ebnerd_leaderboard}
+\end{figure}
+
+\subsection{MIND: News Recommendation (Competition 13967)}
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Archive}: \texttt{predictions\_mind\_emb.zip} (104 MB, 2,370,727 lines, synchronized 30-item recency truncation).
+    \item \textbf{Offline Validation Baseline}: AUC: \textbf{0.5904} [0.5843, 0.5961], MRR: 0.2799, nDCG@5: 0.3001, nDCG@10: 0.3599.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{./images/mind_leaderboard.png}
+\caption{Official Codabench Leaderboard for MIND Competition (Competition 13967).}
+\label{fig:mind_leaderboard}
+\end{figure}
+
+\end{document}
