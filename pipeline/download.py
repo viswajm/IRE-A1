@@ -95,7 +95,14 @@ def download_mind_large_test(raw_dir: Path = Path("data/raw/mind")):
     zip_file = raw_dir / "MINDlarge_test.zip"
     large_test_dir = raw_dir / "large_test"
     if not (large_test_dir / "behaviors.tsv").exists():
-        download_file("https://mind201910.blob.core.windows.net/mind/MINDlarge_test.zip", zip_file)
+        if not zip_file.exists() or zip_file.stat().st_size == 0:
+            print("Downloading MINDlarge_test.zip from HuggingFace (yjw1029/MIND)...")
+            downloaded = hf_hub_download(
+                repo_id="yjw1029/MIND",
+                filename="MINDlarge_test.zip",
+                repo_type="dataset"
+            )
+            shutil.copyfile(downloaded, zip_file)
         extract_archive(zip_file, large_test_dir)
         # If extracted inside nested subfolder (e.g. large_test/MINDlarge_test), hoist files
         nested_dir = large_test_dir / "MINDlarge_test"
