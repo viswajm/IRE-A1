@@ -6,8 +6,6 @@ from pathlib import Path
 import tqdm
 from huggingface_hub import hf_hub_download
 
-LOCAL_CACHE_DIR = Path("/home/viswajm/IIITH/5th-sem/IRE/Assignments/A1/datasets")
-
 class DownloadProgressBar(tqdm.tqdm):
     def update_to(self, b=1, bsize=1, tsize=None):
         if tsize is not None:
@@ -18,11 +16,6 @@ def download_file(url: str, dest_path: Path):
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if dest_path.exists() and dest_path.stat().st_size > 0:
         print(f"Archive already exists: {dest_path}")
-        return
-    cached = LOCAL_CACHE_DIR / dest_path.name
-    if cached.exists() and cached.stat().st_size > 0:
-        print(f"Copying from local cache: {cached} -> {dest_path}")
-        shutil.copyfile(cached, dest_path)
         return
 
     print(f"Downloading {url} to {dest_path}...")
