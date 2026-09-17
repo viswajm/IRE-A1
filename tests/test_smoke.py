@@ -20,11 +20,17 @@ def test_imports():
     import yaml
     import tqdm
     import pytest
+    import lightgbm as lgb
+    import psutil
+    import features
+    import reranker
     print(f"polars version: {pl.__version__}")
     print(f"numpy version: {np.__version__}")
     print(f"bm25s version: {bm25s.__version__}")
+    print(f"lightgbm version: {lgb.__version__}")
+    print(f"psutil version: {psutil.__version__}")
     print(f"faiss version: {faiss.__version__ if hasattr(faiss, '__version__') else 'installed'}")
-    print("All smoke test imports succeeded!")
+    print("All A1 + A2 smoke test imports succeeded!")
 
 if __name__ == "__main__":
     test_imports()

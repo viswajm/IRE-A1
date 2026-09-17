@@ -37,3 +37,5 @@ outputs/
 *.parquet
 *.tsv
 *.tar.gz
+*.lgb
+data/models/

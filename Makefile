@@ -1,7 +1,7 @@
 PYTHON ?= /home/viswajm/miniconda3/envs/.env/bin/python
 PIP ?= /home/viswajm/miniconda3/envs/.env/bin/pip
 
-.PHONY: help env download data large_data bm25 embeddings eval submit test all clean
+.PHONY: help env download data large_data bm25 embeddings eval submit test all clean features attention reranker eval_reranked ablation baseline serving submit_reranked all_a2
 
 help:
 	@echo "Available Makefile targets:"
@@ -61,3 +61,39 @@ test:
 	$(PYTHON) -m pytest tests/ -v
 
 all: data bm25 embeddings eval test
+
+features:
+	$(PYTHON) -m features.build --dataset mind --split train
+	$(PYTHON) -m features.build --dataset mind --split val
+	$(PYTHON) -m features.build --dataset ebnerd --split train
+	$(PYTHON) -m features.build --dataset ebnerd --split val
+
+attention:
+	$(PYTHON) -m features.attention --dataset mind --mode train
+	$(PYTHON) -m features.attention --dataset ebnerd --mode train
+
+reranker:
+	$(PYTHON) -m reranker.train --dataset mind
+	$(PYTHON) -m reranker.train --dataset ebnerd
+
+eval_reranked:
+	$(PYTHON) -m evaluation.harness --dataset mind --retriever emb --reranker
+	$(PYTHON) -m evaluation.harness --dataset ebnerd --retriever emb --reranker
+
+ablation:
+	$(PYTHON) -m reranker.ablation --dataset mind
+	$(PYTHON) -m reranker.ablation --dataset ebnerd
+
+baseline:
+	$(PYTHON) -m reranker.baseline_nrms --dataset mind
+	$(PYTHON) -m reranker.baseline_nrms --dataset ebnerd
+
+serving:
+	$(PYTHON) -m evaluation.serving --dataset mind
+	$(PYTHON) -m evaluation.serving --dataset ebnerd
+
+submit_reranked: large_data
+	$(PYTHON) -m submission.format_mind --reranker
+	$(PYTHON) -m submission.format_ebnerd --reranker
+
+all_a2: attention features reranker eval_reranked ablation serving test
