@@ -5,8 +5,13 @@ import zipfile
 from pathlib import Path
 from typing import List, Optional
 
-# Ensure project root is in sys.path when script is executed directly
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
 
 import numpy as np
 import polars as pl

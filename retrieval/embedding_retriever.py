@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 from typing import List, Dict, Tuple, Optional, Any
@@ -8,6 +9,14 @@ import polars as pl
 import yaml
 import faiss
 import torch
+
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
 
 from ebrec.utils._decay import exponential_decay_weights
 from ebrec.utils._python import rank_predictions_by_score

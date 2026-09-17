@@ -1,6 +1,16 @@
-import polars as pl
+import sys
 from pathlib import Path
+import polars as pl
 import yaml
+
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
+
 from ebrec.utils._behaviors import (
     ebnerd_from_path,
     truncate_history,

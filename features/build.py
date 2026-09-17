@@ -13,6 +13,7 @@ Columns:
 """
 
 import argparse
+import sys
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
@@ -20,6 +21,14 @@ import numpy as np
 import polars as pl
 import yaml
 from tqdm import tqdm
+
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
 
 from features.click_history import (
     compute_click_counts,
