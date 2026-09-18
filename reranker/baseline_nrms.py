@@ -10,6 +10,14 @@ import polars as pl
 import numpy as np
 import tensorflow as tf
 
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
+
 from ebrec.utils._behaviors import (
     create_binary_labels_column,
     sampling_strategy_wu2019,
@@ -18,14 +26,9 @@ from ebrec.utils._behaviors import (
 )
 from ebrec.utils._python import rank_predictions_by_score
 from ebrec.models.newsrec.dataloader import NRMSDataLoaderPretransform, NRMSDataLoader
-from ebrec.models.newsrec.model_config import hparams_nrms
+from ebrec.models.newsrec.model_config import hparams_nrms_docvec
 from ebrec.models.newsrec.nrms_docvec import NRMSDocVec
 from ebrec.evaluation import MetricEvaluator, AucScore, NdcgScore, MrrScore
-
-# Ensure project root is in sys.path
-root_dir = Path(__file__).resolve().parent.parent
-if str(root_dir) not in sys.path:
-    sys.path.insert(0, str(root_dir))
 
 def load_behaviors(path: Path, history_size: int = 30) -> pl.DataFrame:
     df = pl.read_parquet(path)
@@ -71,8 +74,13 @@ def run_baseline(config_path: str):
     EPOCHS = 5
     
     # Configure model
-    hparams_nrms.history_size = HISTORY_SIZE
-    hparams_nrms.title_size = embeddings.shape[1]
+    hparams_nrms_docvec.history_size = HISTORY_SIZE
+    hparams_nrms_docvec.title_size = embeddings.shape[1]
+    
+    # Optional: adjust dense layers based on config if provided, else keep default [512,512,512]
+    if "attention_layers" in config:
+        # Just an example mapping, we'll keep the default if not heavily tuned
+        pass
     
     # 2. Prepare Data
     print("Loading train behaviors...")
@@ -85,13 +93,18 @@ def run_baseline(config_path: str):
         shuffle=True,
         with_replacement=True,
         seed=42,
-    ).pipe(create_binary_labels_column)
+    )
+    if "labels" in df_train.columns:
+        df_train = df_train.drop("labels")
+    df_train = df_train.pipe(create_binary_labels_column)
     
     print("Loading val behaviors...")
     df_val = load_behaviors(proc_dir / "val_behaviors.parquet", history_size=HISTORY_SIZE)
     # Filter out empty impressions
     df_val = df_val.filter(pl.col("article_ids_inview").list.len() > 0)
     # Ensure labels column exists for validation
+    if "labels" in df_val.columns:
+        df_val = df_val.drop("labels")
     df_val = df_val.with_columns(
         pl.col("article_ids_inview").list.eval(pl.element() * 0).alias("labels")
     )
@@ -117,7 +130,7 @@ def run_baseline(config_path: str):
     
     # 3. Model Training
     print("Building NRMSDocVec...")
-    model = NRMSDocVec(hparams=hparams_nrms, seed=42)
+    model = NRMSDocVec(hparams=hparams_nrms_docvec, seed=42)
     
     early_stopping = tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=2)
     

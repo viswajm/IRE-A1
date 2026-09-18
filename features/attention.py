@@ -7,13 +7,16 @@ import numpy as np
 import polars as pl
 import tensorflow as tf
 
-from ebrec.models.newsrec.dataloader import NRMSDataLoader
-from ebrec.utils._behaviors import truncate_history
-
-# Ensure project root is in sys.path
+# Ensure project root and src/ are in sys.path
 root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+from ebrec.models.newsrec.dataloader import NRMSDataLoader
+from ebrec.utils._behaviors import truncate_history
 
 
 def load_behaviors(path: Path, history_size: int = 30) -> pl.DataFrame:

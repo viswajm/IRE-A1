@@ -198,8 +198,9 @@ class TwoStagePipeline:
             hist_batch = np.repeat(hist_embs[np.newaxis, :, :], k, axis=0)
             
             # Predict
-            # scorer takes: [history_batch, cand_batch]
-            scores = self.nrms_scorer.predict([hist_batch, cand_embs], verbose=0)
+            # scorer takes: [history_batch, cand_batch] where cand_batch is (batch_size, 1, title_size)
+            cand_batch = cand_embs[:, np.newaxis, :]
+            scores = self.nrms_scorer.predict([hist_batch, cand_batch], verbose=0)
             # scores is shape (k, 1) or (k,)
             scores = scores.flatten()
             for j, aid in enumerate(inview_ids):
