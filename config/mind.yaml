@@ -48,10 +48,8 @@ reranker:
   retriever: emb          # bm25, emb, hybrid
   top_k: 200
   use_attention: true
-  attention_heads: 4
+  attention_heads: 16
   attention_layers: 2
-  attention_epochs: 5
-  attention_lr: 0.001
   lgbm_n_estimators: 300
   lgbm_learning_rate: 0.05
   lgbm_num_leaves: 63

@@ -57,7 +57,7 @@ def get_feature_names(use_attention: bool = False) -> List[str]:
         "session_click_count",
     ]
     if use_attention:
-        names.append("attention_user_cosine")
+        names.append("nrms_score")
     return names
 
 
@@ -71,7 +71,7 @@ def build_feature_matrix_from_data(
     max_hist_len: int = 30,
     global_mean: Optional[np.ndarray] = None,
     stage1_scores: Optional[List[Dict[int, float]]] = None,
-    attention_user_vecs: Optional[np.ndarray] = None,
+    nrms_scores: Optional[np.ndarray] = None,
     has_labels: bool = True,
     inview_col: str = "article_ids_inview",
     clicked_col: str = "article_ids_clicked",
@@ -90,7 +90,7 @@ def build_feature_matrix_from_data(
         max_hist_len: Max items from history to pool.
         global_mean: Fallback user embedding.
         stage1_scores: Optional list of per-impression {candidate_id: score} dicts.
-        attention_user_vecs: Optional (N_impressions, D) attention user vectors.
+        nrms_scores: Optional (N_impressions,) array of score lists from NRMS.
         has_labels: Whether clicked_col exists for label extraction.
         inview_col: Name of inview candidates list column.
         clicked_col: Name of clicked articles list column.
@@ -105,7 +105,7 @@ def build_feature_matrix_from_data(
     """
     n_impressions = len(behaviors_df)
     if n_impressions == 0:
-        n_feats = len(get_feature_names(use_attention=(attention_user_vecs is not None)))
+        n_feats = len(get_feature_names(use_attention=(nrms_scores is not None)))
         return np.zeros((0, n_feats), dtype=np.float32), np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32)
 
     # 1. Precompute per-impression features
@@ -139,7 +139,7 @@ def build_feature_matrix_from_data(
     clicked_list = behaviors_df[clicked_col].to_list() if (has_labels and clicked_col in behaviors_df.columns) else [[]] * n_impressions
     time_list = behaviors_df[time_col].to_list() if time_col in behaviors_df.columns else [None] * n_impressions
     
-    use_attention = (attention_user_vecs is not None and len(attention_user_vecs) == n_impressions)
+    use_attention = (nrms_scores is not None and len(nrms_scores) == n_impressions)
     num_features = 8 if use_attention else 7
     
     # Measure total candidates to preallocate arrays
@@ -160,7 +160,7 @@ def build_feature_matrix_from_data(
         k = len(inview)
         clicked_set = set(int(c) for c in clicked_list[imp_idx]) if clicked_list[imp_idx] else set()
         user_vec = user_vecs[imp_idx]
-        att_vec = attention_user_vecs[imp_idx] if use_attention else None
+        imp_nrms_scores = nrms_scores[imp_idx] if use_attention else None
         imp_time = time_list[imp_idx]
         top_cats = user_top_cats_list[imp_idx]
         
@@ -175,9 +175,8 @@ def build_feature_matrix_from_data(
             if e_idx is not None:
                 cand_embs[j] = embeddings[e_idx]
                 
-        # Cosine similarities
+        # Cosine similarities for user embedding
         cosines = compute_user_candidate_cosine(user_vec, cand_embs)
-        att_cosines = compute_user_candidate_cosine(att_vec, cand_embs) if use_attention else None
         
         # Stage 1 scores
         imp_s1_dict = stage1_scores[imp_idx] if (stage1_scores is not None and imp_idx < len(stage1_scores)) else None
@@ -214,9 +213,9 @@ def build_feature_matrix_from_data(
             # Feature 6: session_click_count
             features[row_idx, 6] = s_count
             
-            # Feature 7: attention_user_cosine (optional)
+            # Feature 7: nrms_score (optional)
             if use_attention:
-                features[row_idx, 7] = att_cosines[j]
+                features[row_idx, 7] = float(imp_nrms_scores[j]) if imp_nrms_scores is not None else 0.0
                 
         cand_offset += k
         
@@ -296,17 +295,17 @@ def build_feature_matrix(
         article_id_to_idx = {}
         global_mean = np.zeros(64, dtype=np.float32)
         
-    # 5. Load attention user vectors if requested
-    attention_vecs = None
+    # 5. Load NRMS scores if requested
+    nrms_scores_array = None
     if use_attention:
-        att_path = proc_dir / f"{split}_attention_vecs.npy"
+        att_path = proc_dir / f"{split}_nrms_scores.npy"
         if att_path.exists():
-            print(f"Loading attention user vectors from {att_path}...")
-            attention_vecs = np.load(att_path)
-            if max_impressions is not None and len(attention_vecs) > max_impressions:
-                attention_vecs = attention_vecs[:max_impressions]
+            print(f"Loading NRMS scores from {att_path}...")
+            nrms_scores_array = np.load(att_path, allow_pickle=True)
+            if max_impressions is not None and len(nrms_scores_array) > max_impressions:
+                nrms_scores_array = nrms_scores_array[:max_impressions]
         else:
-            print(f"Warning: Attention vectors not found at {att_path}. Skipping attention feature.")
+            print(f"Warning: NRMS scores not found at {att_path}. Skipping attention feature.")
 
     lambda_decay = float(config.get("embeddings", {}).get("lambda_decay", 0.5))
     max_hist_len = int(config.get("embeddings", {}).get("history_max_len", 30))
@@ -323,7 +322,7 @@ def build_feature_matrix(
         lambda_decay=lambda_decay,
         max_hist_len=max_hist_len,
         global_mean=global_mean,
-        attention_user_vecs=attention_vecs,
+        nrms_scores=nrms_scores_array,
         has_labels=has_labels,
     )
     elapsed = time.time() - start_time

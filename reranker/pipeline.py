@@ -11,6 +11,7 @@ from datetime import datetime
 import numpy as np
 import polars as pl
 import yaml
+import tensorflow as tf
 
 # Ensure project root and src/ are in sys.path
 root_dir = Path(__file__).resolve().parent.parent
@@ -105,6 +106,17 @@ class TwoStagePipeline:
         print(f"[TwoStagePipeline] Loading Stage 2 ReRanker from {model_path}...")
         self.reranker = ReRanker(model_path=model_path)
         self.feature_names = get_feature_names(use_attention=use_attention)
+        
+        # 5. Load NRMS Scorer (if attention/NRMS is used)
+        self.nrms_scorer = None
+        if self.use_attention:
+            model_dir = Path(self.config.get("reranker", {}).get("model_dir", "data/models"))
+            scorer_path = model_dir / f"{self.dataset}_nrms" / "scorer"
+            if scorer_path.exists():
+                print(f"[TwoStagePipeline] Loading NRMS Scorer from {scorer_path}...")
+                self.nrms_scorer = tf.keras.models.load_model(scorer_path)
+            else:
+                print(f"[TwoStagePipeline] WARNING: NRMS Scorer not found at {scorer_path}")
 
     def score_impression(
         self,
@@ -125,7 +137,6 @@ class TwoStagePipeline:
             user_id: User identifier.
             session_id: Session identifier.
             session_click_count: Number of prior clicks in session.
-            attention_user_vec: Optional precomputed attention user vector.
 
         Returns:
             Dict mapping candidate article_id -> re-ranked score.
@@ -168,8 +179,31 @@ class TwoStagePipeline:
             if e_idx is not None:
                 cand_embs[j] = self.embeddings[e_idx]
 
+        # Cosine similarities
         cosines = compute_user_candidate_cosine(user_vec, cand_embs)
         top_cats = get_user_top_categories(history_clean, self.cat_lookup, top_k=3)
+        
+        nrms_scores_dict = {}
+        if self.use_attention and self.nrms_scorer is not None:
+            # Construct history embeddings (padded/truncated to 20)
+            HISTORY_SIZE = 20
+            hist_embs = np.zeros((HISTORY_SIZE, dim), dtype=np.float32)
+            hist_truncated = history_clean[:HISTORY_SIZE]
+            for i, aid in enumerate(hist_truncated):
+                e_idx = self.article_id_to_idx.get(int(aid))
+                if e_idx is not None:
+                    hist_embs[i] = self.embeddings[e_idx]
+            
+            # We score all `k` candidates in a single batch
+            hist_batch = np.repeat(hist_embs[np.newaxis, :, :], k, axis=0)
+            
+            # Predict
+            # scorer takes: [history_batch, cand_batch]
+            scores = self.nrms_scorer.predict([hist_batch, cand_embs], verbose=0)
+            # scores is shape (k, 1) or (k,)
+            scores = scores.flatten()
+            for j, aid in enumerate(inview_ids):
+                nrms_scores_dict[int(aid)] = float(scores[j])
 
         num_feats = len(self.feature_names)
         feats = np.zeros((k, num_feats), dtype=np.float32)
@@ -186,8 +220,8 @@ class TwoStagePipeline:
             feats[j, 4] = compute_freshness_hours(aid_int, impression_time, self.pub_lookup)
             feats[j, 5] = compute_category_match(aid_int, top_cats, self.cat_lookup)
             feats[j, 6] = s_count
-            if self.use_attention and attention_user_vec is not None:
-                feats[j, 7] = compute_user_candidate_cosine(attention_user_vec, cand_embs[j:j+1])[0]
+            if self.use_attention:
+                feats[j, 7] = nrms_scores_dict.get(aid_int, 0.0)
 
         # 3. Stage 2 GBDT Re-Ranking
         reranked_scores = self.reranker.predict(feats)

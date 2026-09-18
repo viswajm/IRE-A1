@@ -96,4 +96,4 @@ submit_reranked: large_data
 	$(PYTHON) -m submission.format_mind --reranker
 	$(PYTHON) -m submission.format_ebnerd --reranker
 
-all_a2: attention features reranker eval_reranked ablation serving test
+all_a2: baseline attention features reranker eval_reranked ablation serving test
