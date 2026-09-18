@@ -284,3 +284,54 @@ def test_empty_history_graceful(mock_articles_data):
     assert labels.tolist() == [1, 0]
     assert group_sizes.tolist() == [2]
     assert not np.isnan(features).any()
+
+# ---------------------------------------------------------------------------
+# Attention User Encoder Tests
+# ---------------------------------------------------------------------------
+
+import torch
+from features.attention import AttentionUserEncoder
+
+def test_attention_encoder_output_shape():
+    batch_size = 4
+    seq_len = 10
+    embed_dim = 64
+    
+    model = AttentionUserEncoder(embed_dim=embed_dim, num_heads=4, num_layers=2)
+    model.eval()
+    
+    # Mock history embeddings and mask
+    hist_embs = torch.randn(batch_size, seq_len, embed_dim)
+    mask = torch.zeros(batch_size, seq_len, dtype=torch.bool)
+    
+    # Mask out some items
+    mask[0, 5:] = True
+    mask[1, 8:] = True
+    mask[2, :] = True  # Completely empty history
+    
+    with torch.no_grad():
+        out = model(hist_embs, mask)
+        
+    assert out.shape == (batch_size, embed_dim)
+
+def test_attention_encoder_normalization():
+    batch_size = 2
+    seq_len = 5
+    embed_dim = 32
+    
+    model = AttentionUserEncoder(embed_dim=embed_dim)
+    model.eval()
+    
+    hist_embs = torch.randn(batch_size, seq_len, embed_dim)
+    mask = torch.zeros(batch_size, seq_len, dtype=torch.bool)
+    mask[1, :] = True # empty history
+    
+    with torch.no_grad():
+        out = model(hist_embs, mask)
+        
+    # Check L2 norm is close to 1.0, or 0.0 for completely empty history
+    norms = torch.norm(out, p=2, dim=1)
+    
+    assert torch.isclose(norms[0], torch.tensor(1.0), atol=1e-5)
+    assert torch.isclose(norms[1], torch.tensor(0.0), atol=1e-5)
+    

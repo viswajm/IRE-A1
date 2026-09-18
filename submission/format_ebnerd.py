@@ -42,6 +42,8 @@ def generate_ebnerd_predictions(
     batch_size: int = 10000,
     testset_dir_str: Optional[str] = None,
     out_dir_str: str = "outputs/predictions",
+    use_reranker: bool = False,
+    reranker_model: Optional[str] = None,
 ):
     testset_dir = find_ebnerd_testset_dir(testset_dir_str)
     if testset_dir is None:
@@ -53,11 +55,17 @@ def generate_ebnerd_predictions(
     out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_pred_txt = out_dir / "predictions.txt"
-    zip_pred_file = out_dir / f"predictions_ebnerd_{retriever_type}.zip"
+    suffix = f"_{retriever_type}_reranked" if use_reranker else f"_{retriever_type}"
+    zip_pred_file = out_dir / f"predictions_ebnerd{suffix}.zip"
 
-    print(f"\n=== Generating EB-NeRD Codabench Predictions ({retriever_type.upper()}) ===")
+    print(f"\n=== Generating EB-NeRD Codabench Predictions ({retriever_type.upper()}{' + RERANKER' if use_reranker else ''}) ===")
     print(f"Testset directory: {testset_dir}")
-    if retriever_type == "bm25":
+    
+    pipeline = None
+    if use_reranker:
+        from reranker.pipeline import TwoStagePipeline
+        pipeline = TwoStagePipeline("config/ebnerd.yaml", retriever_type=retriever_type, model_path=reranker_model)
+    elif retriever_type == "bm25":
         retriever = BM25Retriever("config/ebnerd.yaml")
     else:
         retriever = EmbeddingRetriever("config/ebnerd.yaml")
@@ -75,10 +83,33 @@ def generate_ebnerd_predictions(
     with open(raw_pred_txt, "w") as f:
         for batch_df in test_df.iter_slices(n_rows=batch_size):
             imp_ids = batch_df["impression_id"].to_list()
+            user_ids = batch_df["user_id"].to_list()
+            imp_times = batch_df["impression_time"].to_list()
+            session_ids = batch_df["session_id"].to_list() if "session_id" in batch_df.columns else [None]*len(imp_ids)
             histories = batch_df["article_id_fixed"].to_list()
             inviews = batch_df["article_ids_inview"].to_list()
 
-            if retriever_type == "emb":
+            if use_reranker and pipeline is not None:
+                for imp_id, u_id, i_time, s_id, hist_ids, inview_ids in zip(imp_ids, user_ids, imp_times, session_ids, histories, inviews):
+                    if not inview_ids:
+                        f.write(f"{imp_id} []\n")
+                        total_written += 1
+                        continue
+
+                    scores_dict = pipeline.score_impression(
+                        history=hist_ids,
+                        inview_ids=inview_ids,
+                        impression_time=i_time,
+                        user_id=u_id,
+                        session_id=s_id,
+                        session_click_count=0,
+                    )
+                    scores_arr = [scores_dict.get(aid, 0.0) for aid in inview_ids]
+                    ranks = rank_predictions_by_score(scores_arr)
+                    ranks_str = "[" + ",".join(map(str, ranks)) + "]"
+                    f.write(f"{imp_id} {ranks_str}\n")
+                    total_written += 1
+            elif retriever_type == "emb":
                 rank_strings = retriever.rank_inviews_batch(histories, inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
@@ -117,7 +148,9 @@ def generate_ebnerd_predictions(
 
 def main():
     parser = argparse.ArgumentParser(description="Generate Codabench submission zip for EB-NeRD")
-    parser.add_argument("--retriever", choices=["bm25", "emb"], default="bm25")
+    parser.add_argument("--retriever", choices=["bm25", "emb", "hybrid"], default="bm25")
+    parser.add_argument("--reranker", action="store_true", help="Use TwoStagePipeline with LightGBM reranker")
+    parser.add_argument("--reranker_model", type=str, default=None, help="Path to trained reranker model")
     parser.add_argument("--batch_size", type=int, default=20000)
     parser.add_argument("--testset_dir", type=str, default=None, help="Path to ebnerd_testset directory")
     parser.add_argument("--out_dir", type=str, default="outputs/predictions")
@@ -127,6 +160,8 @@ def main():
         batch_size=args.batch_size,
         testset_dir_str=args.testset_dir,
         out_dir_str=args.out_dir,
+        use_reranker=args.reranker,
+        reranker_model=args.reranker_model,
     )
 
 if __name__ == "__main__":

@@ -76,12 +76,15 @@ def compute_session_features(
         
         # Identify session boundaries: time difference > max_session_gap_minutes from previous impression
         time_diff = (pl.col(time_col) - pl.col(time_col).shift(1).over(user_col)).dt.total_seconds()
-        is_new_session = (
-            time_diff.is_null() | (time_diff > max_session_gap_minutes * 60)
-        ).cast(pl.Int32)
         
         df_sorted = df_sorted.with_columns([
-            is_new_session.cum_sum().over(user_col).alias("_synth_session_id")
+            (time_diff.is_null() | (time_diff > max_session_gap_minutes * 60))
+            .cast(pl.Int32)
+            .alias("_is_new_session")
+        ])
+        
+        df_sorted = df_sorted.with_columns([
+            pl.col("_is_new_session").cum_sum().over(user_col).alias("_synth_session_id")
         ])
         
         df_sorted = df_sorted.with_columns([

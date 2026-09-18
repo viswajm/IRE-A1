@@ -30,6 +30,8 @@ def generate_mind_predictions(
     retriever_type: str = "bm25",
     batch_size: int = 10000,
     out_dir_str: str = "outputs/predictions",
+    use_reranker: bool = False,
+    reranker_model: Optional[str] = None,
 ):
     parquet_path = Path("data/raw/mind/large_test/behaviors.parquet")
     tsv_path = Path("data/raw/mind/large_test/behaviors.tsv")
@@ -42,10 +44,16 @@ def generate_mind_predictions(
     out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_pred_txt = out_dir / "predictions.txt"
-    zip_pred_file = out_dir / f"predictions_mind_{retriever_type}.zip"
+    suffix = f"_{retriever_type}_reranked" if use_reranker else f"_{retriever_type}"
+    zip_pred_file = out_dir / f"predictions_mind{suffix}.zip"
 
-    print(f"\n=== Generating MIND Codabench Predictions ({retriever_type.upper()}) ===")
-    if retriever_type == "bm25":
+    print(f"\n=== Generating MIND Codabench Predictions ({retriever_type.upper()}{' + RERANKER' if use_reranker else ''}) ===")
+    
+    pipeline = None
+    if use_reranker:
+        from reranker.pipeline import TwoStagePipeline
+        pipeline = TwoStagePipeline("config/mind.yaml", retriever_type=retriever_type, model_path=reranker_model)
+    elif retriever_type == "bm25":
         retriever = BM25Retriever("config/mind.yaml")
     else:
         retriever = EmbeddingRetriever("config/mind.yaml")
@@ -74,6 +82,7 @@ def generate_mind_predictions(
     with open(raw_pred_txt, "w") as f:
         for batch_df in batch_iter:
             imp_ids = batch_df["impression_id"].to_list()
+            user_ids = batch_df["user_id"].to_list()
             histories = batch_df["history"].fill_null("").to_list()
             imprssns = batch_df["impressions"].fill_null("").to_list()
 
@@ -86,7 +95,27 @@ def generate_mind_predictions(
                 for imp_str in imprssns
             ]
 
-            if retriever_type == "emb":
+            if use_reranker and pipeline is not None:
+                for imp_id, u_id, hist_ids, inview_ids in zip(imp_ids, user_ids, parsed_histories, parsed_inviews):
+                    if not inview_ids:
+                        f.write(f"{imp_id} []\n")
+                        total_written += 1
+                        continue
+
+                    scores_dict = pipeline.score_impression(
+                        history=hist_ids,
+                        inview_ids=inview_ids,
+                        impression_time=None,
+                        user_id=u_id,
+                        session_id=None,
+                        session_click_count=0,
+                    )
+                    scores_arr = [scores_dict.get(aid, 0.0) for aid in inview_ids]
+                    ranks = rank_predictions_by_score(scores_arr)
+                    ranks_str = "[" + ",".join(map(str, ranks)) + "]"
+                    f.write(f"{imp_id} {ranks_str}\n")
+                    total_written += 1
+            elif retriever_type == "emb":
                 rank_strings = retriever.rank_inviews_batch(parsed_histories, parsed_inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
@@ -123,7 +152,9 @@ def generate_mind_predictions(
 
 def main():
     parser = argparse.ArgumentParser(description="Generate Codabench submission zip for MIND")
-    parser.add_argument("--retriever", choices=["bm25", "emb"], default="bm25")
+    parser.add_argument("--retriever", choices=["bm25", "emb", "hybrid"], default="bm25")
+    parser.add_argument("--reranker", action="store_true", help="Use TwoStagePipeline with LightGBM reranker")
+    parser.add_argument("--reranker_model", type=str, default=None, help="Path to trained reranker model")
     parser.add_argument("--batch_size", type=int, default=20000)
     parser.add_argument("--out_dir", type=str, default="outputs/predictions")
     args = parser.parse_args()
@@ -131,6 +162,8 @@ def main():
         retriever_type=args.retriever,
         batch_size=args.batch_size,
         out_dir_str=args.out_dir,
+        use_reranker=args.reranker,
+        reranker_model=args.reranker_model,
     )
 
 if __name__ == "__main__":
