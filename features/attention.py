@@ -72,7 +72,7 @@ def encode_with_nrms_scorer(
     # Add dummy zero embedding for unknown/padding
     article_dict[0] = np.zeros(embeddings.shape[1], dtype=np.float32)
 
-    HISTORY_SIZE = 20  # Hardcoded in baseline_nrms
+    HISTORY_SIZE = int(config.get("embeddings", {}).get("history_max_len", 30))
     
     behaviors_path = proc_dir / f"{split}_behaviors.parquet"
     print(f"Loading {split} behaviors from {behaviors_path}...")

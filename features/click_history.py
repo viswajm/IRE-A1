@@ -9,6 +9,7 @@ Engineers features from user historical clicked articles (article_id_fixed):
 from typing import Dict, List, Optional, Sequence
 import numpy as np
 import polars as pl
+import torch
 
 
 def compute_click_counts(behaviors_df: pl.DataFrame, history_col: str = "article_id_fixed") -> np.ndarray:
@@ -66,41 +67,68 @@ def compute_user_embeddings(
         else:
             global_mean = np.zeros(dim, dtype=np.float32)
 
-    user_vecs = np.zeros((num_impressions, dim), dtype=np.float32)
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     
-    for i, hist in enumerate(histories):
-        if not hist:
-            user_vecs[i] = global_mean
-            continue
-            
-        valid_indices = []
-        for aid in hist:
-            if aid is not None:
-                idx = article_id_to_idx.get(int(aid))
-                if idx is not None:
-                    valid_indices.append(idx)
-                    
-        if not valid_indices:
-            user_vecs[i] = global_mean
-            continue
-            
-        if max_hist_len is not None and len(valid_indices) > max_hist_len:
-            valid_indices = valid_indices[-max_hist_len:]
-            
-        n = len(valid_indices)
-        weights = np.array([lambda_decay ** (n - 1 - j) for j in range(n)], dtype=np.float32)
-        weight_sum = weights.sum()
-        if weight_sum > 0:
-            weights /= weight_sum
-            
-        gathered = embeddings[valid_indices]  # (n, D)
-        vec = np.sum(gathered * weights[:, np.newaxis], axis=0)  # (D,)
+    num_articles = len(embeddings)
+    pad_idx = num_articles
+    
+    embeddings_t = torch.from_numpy(embeddings).to(device, dtype=torch.float32)
+    global_mean_t = torch.from_numpy(global_mean).to(device, dtype=torch.float32)
+    zero_vec = torch.zeros((1, dim), device=device, dtype=torch.float32)
+    
+    emb_table = torch.cat([embeddings_t, zero_vec], dim=0)
+
+    user_vecs = np.zeros((num_impressions, dim), dtype=np.float32)
+    chunk_size = 2048
+    
+    for start_idx in range(0, num_impressions, chunk_size):
+        end_idx = min(start_idx + chunk_size, num_impressions)
+        chunk = histories[start_idx:end_idx]
+        batch_size = len(chunk)
         
-        norm = np.linalg.norm(vec)
-        if norm < 1e-7 or not np.isfinite(norm):
-            user_vecs[i] = global_mean
-        else:
-            user_vecs[i] = vec / norm
+        hist_idx_mat = np.full((batch_size, max_hist_len), pad_idx, dtype=np.int64)
+        weights_mat = np.zeros((batch_size, max_hist_len), dtype=np.float32)
+        
+        for i, hist in enumerate(chunk):
+            if not hist:
+                continue
+                
+            valid_indices = []
+            for aid in hist:
+                if aid is not None:
+                    idx = article_id_to_idx.get(int(aid))
+                    if idx is not None:
+                        valid_indices.append(idx)
+                        
+            if not valid_indices:
+                continue
+                
+            if max_hist_len is not None and len(valid_indices) > max_hist_len:
+                valid_indices = valid_indices[-max_hist_len:]
+                
+            n = len(valid_indices)
+            hist_idx_mat[i, :n] = valid_indices
+            
+            w = np.array([lambda_decay ** (n - 1 - j) for j in range(n)], dtype=np.float32)
+            w_sum = w.sum()
+            if w_sum > 0:
+                w /= w_sum
+            weights_mat[i, :n] = w
+
+        with torch.no_grad():
+            hist_idx_t = torch.from_numpy(hist_idx_mat).to(device, dtype=torch.long)
+            weights_t = torch.from_numpy(weights_mat).to(device, dtype=torch.float32)
+            
+            gathered = emb_table[hist_idx_t]  # (B, max_hist, D)
+            chunk_vecs = torch.sum(gathered * weights_t.unsqueeze(-1), dim=1)  # (B, D)
+            
+            norms = torch.norm(chunk_vecs, p=2, dim=1, keepdim=True)
+            mask_zero = (norms < 1e-7).squeeze(dim=-1) | ~torch.isfinite(norms).squeeze(dim=-1)
+            
+            chunk_vecs = chunk_vecs / torch.clamp(norms, min=1e-7)
+            chunk_vecs[mask_zero] = global_mean_t
+            
+            user_vecs[start_idx:end_idx] = chunk_vecs.cpu().numpy()
             
     return user_vecs
 

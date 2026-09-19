@@ -138,6 +138,11 @@ def train_reranker_pipeline(
         "learning_rate": float(reranker_cfg.get("lgbm_learning_rate", 0.05)),
         "num_leaves": int(reranker_cfg.get("lgbm_num_leaves", 63)),
     }
+    # Enable GPU training if configured
+    lgbm_device = reranker_cfg.get("lgbm_device", "cpu")
+    if lgbm_device == "gpu":
+        lgbm_params["device"] = "gpu"
+        lgbm_params["gpu_use_dp"] = False  # use single precision for speed
 
     reranker = ReRanker(**lgbm_params)
     t0 = time.time()
@@ -150,6 +155,33 @@ def train_reranker_pipeline(
         groups_val=groups_val,
         feature_names=feature_names,
     )
+    try:
+        reranker.train(
+            X_train=X_train,
+            y_train=y_train,
+            groups_train=groups_train,
+            X_val=X_val,
+            y_val=y_val,
+            groups_val=groups_val,
+            feature_names=feature_names,
+        )
+    except Exception as e:
+        if "GPU" in str(e) or "OpenCL" in str(e):
+            print(f"[Warning] LightGBM GPU learner not compiled in this build ({e}). Falling back to CPU...")
+            lgbm_params.pop("device", None)
+            lgbm_params.pop("gpu_use_dp", None)
+            reranker = ReRanker(**lgbm_params)
+            reranker.train(
+                X_train=X_train,
+                y_train=y_train,
+                groups_train=groups_train,
+                X_val=X_val,
+                y_val=y_val,
+                groups_val=groups_val,
+                feature_names=feature_names,
+            )
+        else:
+            raise e
     print(f"Training complete in {time.time() - t0:.2f}s")
 
     # Feature Importances

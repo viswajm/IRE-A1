@@ -68,7 +68,7 @@ def run_baseline(config_path: str):
     # Add dummy zero embedding for unknown/padding
     article_dict[0] = np.zeros(embeddings.shape[1], dtype=np.float32)
     
-    HISTORY_SIZE = 20
+    HISTORY_SIZE = int(config.get("embeddings", {}).get("history_max_len", 30))
     BATCH_SIZE_TRAIN = 64
     BATCH_SIZE_VAL = 64
     EPOCHS = 5
@@ -185,7 +185,7 @@ def run_baseline(config_path: str):
     model_save_dir.mkdir(parents=True, exist_ok=True)
     
     print(f"Saving model weights to {model_save_dir}")
-    model.model.save_weights(model_save_dir / "model_weights.h5")
+    model.model.save_weights(model_save_dir / "model.weights.h5")
     model.scorer.save(model_save_dir / "scorer")
 
 def main():

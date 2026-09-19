@@ -30,6 +30,7 @@ if str(src_dir) not in sys.path:
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
+from datetime import datetime
 from features.click_history import (
     compute_click_counts,
     compute_user_embeddings,
@@ -39,10 +40,13 @@ from features.session import compute_session_features
 from features.article import (
     build_popularity_lookup,
     build_article_metadata_lookups,
+    build_article_feature_arrays,
     compute_freshness_hours,
     compute_category_match,
     get_user_top_categories,
 )
+from retrieval.bm25_retriever import BM25Retriever
+from retrieval.embedding_retriever import EmbeddingRetriever
 
 
 def get_feature_names(use_attention: bool = False) -> List[str]:
@@ -150,78 +154,172 @@ def build_feature_matrix_from_data(
     labels = np.zeros(total_candidates, dtype=np.int32)
     
     cand_offset = 0
+    if total_candidates == 0:
+        return features, labels, group_sizes
+
+    # 3. Vectorized impression-level features
+    features[:, 1] = np.repeat(click_counts.astype(np.float32), group_sizes)
+    features[:, 6] = np.repeat(session_counts.astype(np.float32), group_sizes)
+
+    # 4. Flatten all candidate IDs across all impressions
+    flat_cands = np.fromiter((int(aid) for inv in inview_list if inv for aid in inv), dtype=np.int64, count=total_candidates)
+
     dim = embeddings.shape[1] if embeddings is not None and len(embeddings) > 0 else 0
-    
-    for imp_idx in range(n_impressions):
-        inview = inview_list[imp_idx]
-        if not inview:
-            continue
-            
-        k = len(inview)
-        clicked_set = set(int(c) for c in clicked_list[imp_idx]) if clicked_list[imp_idx] else set()
-        user_vec = user_vecs[imp_idx]
-        imp_nrms_scores = nrms_scores[imp_idx] if use_attention else None
-        imp_time = time_list[imp_idx]
-        top_cats = user_top_cats_list[imp_idx]
-        
-        c_count = float(click_counts[imp_idx])
-        s_count = float(session_counts[imp_idx])
-        
-        # Gather candidate embeddings
-        cand_embs = np.zeros((k, dim), dtype=np.float32)
-        for j, aid in enumerate(inview):
-            aid_int = int(aid)
-            e_idx = article_id_to_idx.get(aid_int)
-            if e_idx is not None:
-                cand_embs[j] = embeddings[e_idx]
-                
-        # Cosine similarities for user embedding
-        cosines = compute_user_candidate_cosine(user_vec, cand_embs)
-        
-        # Stage 1 scores
-        imp_s1_dict = stage1_scores[imp_idx] if (stage1_scores is not None and imp_idx < len(stage1_scores)) else None
-        
-        for j, aid in enumerate(inview):
-            aid_int = int(aid)
-            row_idx = cand_offset + j
-            
-            # Label
-            if has_labels and aid_int in clicked_set:
-                labels[row_idx] = 1
-                
-            # Feature 0: retriever_score
+    pad_idx = len(embeddings) if embeddings is not None else 0
+
+    max_aid = 0
+    if len(flat_cands) > 0:
+        max_aid = max(max_aid, int(np.max(flat_cands)))
+    if article_id_to_idx:
+        max_aid = max(max_aid, max(article_id_to_idx.keys()))
+    if popularity_lookup:
+        max_aid = max(max_aid, max(popularity_lookup.keys()))
+
+    use_direct_arrays = (0 <= max_aid < 20_000_000)
+
+    if use_direct_arrays:
+        # Pre-indexed popularity
+        pop_by_aid = np.zeros(max_aid + 1, dtype=np.float32)
+        for aid, p in popularity_lookup.items():
+            if 0 <= aid <= max_aid:
+                pop_by_aid[aid] = p
+        features[:, 3] = pop_by_aid[flat_cands]
+
+        # Pre-indexed publication timestamps
+        pub_by_aid = np.zeros(max_aid + 1, dtype=np.float64)
+        for aid, dt in pub_lookup.items():
+            if dt is not None and 0 <= aid <= max_aid:
+                pub_by_aid[aid] = dt.timestamp()
+
+        imp_timestamps = np.zeros(n_impressions, dtype=np.float64)
+        for i, t in enumerate(time_list):
+            if t is not None:
+                if isinstance(t, datetime):
+                    imp_timestamps[i] = t.timestamp()
+                elif hasattr(t, "timestamp"):
+                    imp_timestamps[i] = t.timestamp()
+
+        cand_imp_times = np.repeat(imp_timestamps, group_sizes)
+        cand_pub_times = pub_by_aid[flat_cands]
+        has_valid_time = (cand_imp_times > 0.0) & (cand_pub_times > 0.0)
+        delta_hours = np.maximum(0.0, (cand_imp_times - cand_pub_times) / 3600.0)
+        features[:, 4] = np.where(has_valid_time, delta_hours.astype(np.float32), 0.0)
+
+        # Pre-indexed category IDs
+        category_to_id = {"": 0}
+        cat_by_aid = np.zeros(max_aid + 1, dtype=np.int32)
+        for aid, c in cat_lookup.items():
+            if c and 0 <= aid <= max_aid:
+                if c not in category_to_id:
+                    category_to_id[c] = len(category_to_id)
+                cat_by_aid[aid] = category_to_id[c]
+
+        top_cat_mat = np.zeros((n_impressions, 3), dtype=np.int32)
+        for i, top_cats in enumerate(user_top_cats_list):
+            if top_cats:
+                c_ids = [category_to_id[c] for c in top_cats if c in category_to_id]
+                top_cat_mat[i, :len(c_ids[:3])] = c_ids[:3]
+
+        cand_top_cats = np.repeat(top_cat_mat, group_sizes, axis=0)
+        cand_cat_ids = cat_by_aid[flat_cands]
+        has_match = np.any(cand_cat_ids[:, None] == cand_top_cats, axis=1)
+        features[:, 5] = ((cand_cat_ids > 0) & has_match).astype(np.float32)
+
+        # Pre-indexed embedding index
+        eidx_by_aid = np.full(max_aid + 1, pad_idx, dtype=np.int32)
+        for aid, idx in article_id_to_idx.items():
+            if 0 <= aid <= max_aid:
+                eidx_by_aid[aid] = idx
+        cand_eindices = eidx_by_aid[flat_cands]
+
+    else:
+        # Fallback for sparse non-consecutive IDs
+        for row_i, aid in enumerate(flat_cands):
+            features[row_i, 3] = popularity_lookup.get(aid, 0.0)
+            imp_i = 0  # will be computed per-impression
+        cand_offset = 0
+        for imp_idx in range(n_impressions):
+            inview = inview_list[imp_idx]
+            if not inview:
+                continue
+            k = len(inview)
+            imp_time = time_list[imp_idx]
+            top_cats = user_top_cats_list[imp_idx]
+            for j, aid in enumerate(inview):
+                aid_int = int(aid)
+                features[cand_offset + j, 4] = compute_freshness_hours(aid_int, imp_time, pub_lookup)
+                features[cand_offset + j, 5] = compute_category_match(aid_int, top_cats, cat_lookup)
+            cand_offset += k
+        cand_eindices = np.array([article_id_to_idx.get(aid, pad_idx) for aid in flat_cands], dtype=np.int32)
+
+    # 5. User embedding cosine similarity (Feature 2) in memory-safe chunks
+    if dim > 0 and embeddings is not None:
+        emb_table = np.vstack([embeddings, np.zeros((1, dim), dtype=np.float32)])
+        chunk_size = 4096
+        cand_offset = 0
+        for start_i in range(0, n_impressions, chunk_size):
+            end_i = min(start_i + chunk_size, n_impressions)
+            c_groups = group_sizes[start_i:end_i]
+            c_cand_count = int(c_groups.sum())
+            if c_cand_count == 0:
+                continue
+
+            c_cand_eidx = cand_eindices[cand_offset : cand_offset + c_cand_count]
+            c_cand_embs = emb_table[c_cand_eidx]
+
+            c_u_vecs = user_vecs[start_i:end_i]
+            c_u_rep = np.repeat(c_u_vecs, c_groups, axis=0)
+
+            c_cosines = np.sum(c_cand_embs * c_u_rep, axis=1)
+            c_cosines = np.clip(c_cosines, -1.0, 1.0).astype(np.float32)
+
+            features[cand_offset : cand_offset + c_cand_count, 2] = c_cosines
+            cand_offset += c_cand_count
+
+    # 6. Stage 1 retriever score (Feature 0)
+    if stage1_scores is None:
+        features[:, 0] = features[:, 2]
+    else:
+        cand_offset = 0
+        for imp_idx, inview in enumerate(inview_list):
+            k = len(inview) if inview else 0
+            if k == 0:
+                continue
+            imp_s1_dict = stage1_scores[imp_idx] if imp_idx < len(stage1_scores) else None
             if imp_s1_dict is not None:
-                features[row_idx, 0] = float(imp_s1_dict.get(aid_int, 0.0))
+                for j, aid in enumerate(inview):
+                    features[cand_offset + j, 0] = float(imp_s1_dict.get(int(aid), 0.0))
             else:
-                features[row_idx, 0] = cosines[j]
-                
-            # Feature 1: click_count
-            features[row_idx, 1] = c_count
-            
-            # Feature 2: user_emb_cosine
-            features[row_idx, 2] = cosines[j]
-            
-            # Feature 3: popularity
-            features[row_idx, 3] = popularity_lookup.get(aid_int, 0.0)
-            
-            # Feature 4: freshness_hours
-            features[row_idx, 4] = compute_freshness_hours(aid_int, imp_time, pub_lookup)
-            
-            # Feature 5: category_match
-            features[row_idx, 5] = compute_category_match(aid_int, top_cats, cat_lookup)
-            
-            # Feature 6: session_click_count
-            features[row_idx, 6] = s_count
-            
-            # Feature 7: nrms_score (optional)
-            if use_attention:
-                features[row_idx, 7] = float(imp_nrms_scores[j]) if imp_nrms_scores is not None else 0.0
-                
-        cand_offset += k
-        
-    assert cand_offset == total_candidates == len(labels) == len(features), (
-        f"Alignment mismatch: cand_offset={cand_offset}, total={total_candidates}, "
-        f"labels={len(labels)}, features={len(features)}"
+                features[cand_offset : cand_offset + k, 0] = features[cand_offset : cand_offset + k, 2]
+            cand_offset += k
+
+    # 7. Labels
+    if has_labels and clicked_list:
+        cand_offset = 0
+        for imp_idx, (inview, clicked) in enumerate(zip(inview_list, clicked_list)):
+            k = len(inview) if inview else 0
+            if k == 0:
+                continue
+            if clicked:
+                c_set = set(int(c) for c in clicked if c is not None)
+                for j, aid in enumerate(inview):
+                    if int(aid) in c_set:
+                        labels[cand_offset + j] = 1
+            cand_offset += k
+
+    # 8. NRMS attention score (Feature 7, optional)
+    if use_attention and nrms_scores is not None:
+        cand_offset = 0
+        for imp_idx, inview in enumerate(inview_list):
+            k = len(inview) if inview else 0
+            if k > 0 and imp_idx < len(nrms_scores):
+                imp_nrms = nrms_scores[imp_idx]
+                if imp_nrms is not None:
+                    features[cand_offset : cand_offset + k, 7] = np.asarray(imp_nrms[:k], dtype=np.float32)
+            cand_offset += k
+
+    assert len(labels) == total_candidates == len(features), (
+        f"Alignment mismatch: total={total_candidates}, labels={len(labels)}, features={len(features)}"
     )
     assert sum(group_sizes) == len(labels), f"Group sizes sum {sum(group_sizes)} != {len(labels)}"
     
@@ -305,13 +403,53 @@ def build_feature_matrix(
             if max_impressions is not None and len(nrms_scores_array) > max_impressions:
                 nrms_scores_array = nrms_scores_array[:max_impressions]
         else:
-            print(f"Warning: NRMS scores not found at {att_path}. Skipping attention feature.")
+            raise FileNotFoundError(f"NRMS scores not found at {att_path}. Cannot build attention features.")
 
     lambda_decay = float(config.get("embeddings", {}).get("lambda_decay", 0.5))
     max_hist_len = int(config.get("embeddings", {}).get("history_max_len", 30))
     
     has_labels = "article_ids_clicked" in behaviors_df.columns
     
+    # 6. Compute Stage 1 Scores
+    stage1_scores_list = None
+    if retriever_type in ["bm25", "emb", "hybrid"]:
+        print(f"[{dataset.upper()}] Computing Stage 1 scores using {retriever_type} retriever...")
+        if retriever_type == "bm25":
+            retriever_bm25 = BM25Retriever(config_path)
+            retriever_emb = None
+        elif retriever_type == "emb":
+            retriever_emb = EmbeddingRetriever(config_path)
+            retriever_bm25 = None
+        elif retriever_type == "hybrid":
+            retriever_emb = EmbeddingRetriever(config_path)
+            retriever_bm25 = BM25Retriever(config_path)
+            
+        stage1_scores_list = []
+        inview_list = behaviors_df["article_ids_inview"].to_list()
+        history_list = behaviors_df["article_id_fixed"].to_list() if "article_id_fixed" in behaviors_df.columns else [[]] * len(behaviors_df)
+        
+        if retriever_type == "emb":
+            print(f"[{dataset.upper()}] GPU batch scoring Stage 1 candidates...")
+            stage1_scores_list = retriever_emb.score_inviews_batch(history_list, inview_list, chunk_size=2048)
+        else:
+            for inview, history in tqdm(zip(inview_list, history_list), total=len(inview_list), desc="Stage 1 Scores"):
+                if not inview:
+                    stage1_scores_list.append({})
+                    continue
+                history_clean = [int(aid) for aid in history if aid is not None]
+                inview_clean = [int(aid) for aid in inview if aid is not None]
+                
+                if retriever_type == "bm25":
+                    query = retriever_bm25.build_query_from_history(history_clean)
+                    scores = retriever_bm25.score_inview(query, inview_clean)
+                elif retriever_type == "hybrid":
+                    query = retriever_bm25.build_query_from_history(history_clean)
+                    s1_bm25 = retriever_bm25.score_inview(query, inview_clean)
+                    u_vec = retriever_emb.build_user_vector(history_clean)
+                    s1_emb = retriever_emb.score_inview(u_vec, inview_clean)
+                    scores = {aid: 0.5 * s1_bm25.get(aid, 0.0) + 0.5 * s1_emb.get(aid, 0.0) for aid in inview_clean}
+                stage1_scores_list.append(scores)
+
     start_time = time.time()
     features, labels, group_sizes = build_feature_matrix_from_data(
         behaviors_df=behaviors_df,
@@ -322,6 +460,7 @@ def build_feature_matrix(
         lambda_decay=lambda_decay,
         max_hist_len=max_hist_len,
         global_mean=global_mean,
+        stage1_scores=stage1_scores_list,
         nrms_scores=nrms_scores_array,
         has_labels=has_labels,
     )

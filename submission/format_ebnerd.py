@@ -109,6 +109,17 @@ def generate_ebnerd_predictions(
                     ranks_str = "[" + ",".join(map(str, ranks)) + "]"
                     f.write(f"{imp_id} {ranks_str}\n")
                     total_written += 1
+                rank_strings = pipeline.rank_impressions_batch(
+                    histories=histories,
+                    inviews=inviews,
+                    impression_times=imp_times,
+                    user_ids=user_ids,
+                    session_ids=session_ids,
+                    chunk_size=batch_size,
+                )
+                lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
+                f.writelines(lines)
+                total_written += len(lines)
             elif retriever_type == "emb":
                 rank_strings = retriever.rank_inviews_batch(histories, inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
@@ -141,6 +152,7 @@ def generate_ebnerd_predictions(
     with zipfile.ZipFile(zip_pred_file, "r") as zf:
         names = zf.namelist()
         assert names == ["predictions.txt"], f"Invalid zip contents: {names}, expected exactly ['predictions.txt']"
+        assert not any("__MACOSX" in n for n in names), f"Disallowed __MACOSX file found in archive: {names}"
     
     print(f"✓ Submission package validated: {zip_pred_file}")
     print(f"  Archive contains: {names}")

@@ -51,4 +51,7 @@ reranker:
   lgbm_n_estimators: 300
   lgbm_learning_rate: 0.05
   lgbm_num_leaves: 63
+  lgbm_device: gpu            # 'gpu' or 'cpu'
+  lgbm_device: cpu            # 'gpu' (requires OpenCL/CUDA lightgbm build) or 'cpu'
+  gpu_batch_size: 2048         # batch size for vectorized feature matrix construction
   model_dir: data/models

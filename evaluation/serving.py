@@ -19,7 +19,7 @@ def measure_memory_mb():
     process = psutil.Process(os.getpid())
     return process.memory_info().rss / (1024 * 1024)
 
-def measure_serving_characteristics(config_path: str, retriever_type: str = "emb") -> dict:
+def measure_serving_characteristics(config_path: str, retriever_type: str = "emb", use_attention: bool = False) -> dict:
     """Measures serving memory, latency, and cost/QPS scaling."""
     with open(config_path) as f:
         config = yaml.safe_load(f)
@@ -32,7 +32,7 @@ def measure_serving_characteristics(config_path: str, retriever_type: str = "emb
     from reranker.pipeline import TwoStagePipeline
     
     print("Loading TwoStagePipeline (index and feature stores)...")
-    pipeline = TwoStagePipeline(config_path, retriever_type=retriever_type, use_attention=True)
+    pipeline = TwoStagePipeline(config_path, retriever_type=retriever_type, use_attention=use_attention)
     mem_after = measure_memory_mb()
     
     pipeline_memory_mb = mem_after - mem_before
@@ -125,10 +125,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", choices=["mind", "ebnerd"], required=True)
     parser.add_argument("--retriever", choices=["bm25", "emb", "hybrid"], default="emb")
+    parser.add_argument("--use_attention", action="store_true", help="Include attention scorer in pipeline")
     args = parser.parse_args()
     
     config_path = f"config/{args.dataset}.yaml"
     measure_serving_characteristics(config_path, args.retriever)
+    measure_serving_characteristics(config_path, args.retriever, use_attention=args.use_attention)
 
 if __name__ == "__main__":
     main()

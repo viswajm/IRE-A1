@@ -44,6 +44,7 @@ def generate_mind_predictions(
     out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_pred_txt = out_dir / "predictions.txt"
+    raw_pred_txt = out_dir / "prediction.txt"
     suffix = f"_{retriever_type}_reranked" if use_reranker else f"_{retriever_type}"
     zip_pred_file = out_dir / f"predictions_mind{suffix}.zip"
 
@@ -60,8 +61,8 @@ def generate_mind_predictions(
 
     # If parquet exists, scan with lazy batches; otherwise read TSV batched
     if parquet_path.exists():
-        scanner = pl.scan_parquet(parquet_path)
-        batch_iter = scanner.collect_in_batches(batch_size)
+        df = pl.read_parquet(parquet_path)
+        batch_iter = df.iter_slices(n_rows=batch_size)
     else:
         reader = pl.read_csv_batched(
             str(tsv_path),
@@ -115,6 +116,15 @@ def generate_mind_predictions(
                     ranks_str = "[" + ",".join(map(str, ranks)) + "]"
                     f.write(f"{imp_id} {ranks_str}\n")
                     total_written += 1
+                rank_strings = pipeline.rank_impressions_batch(
+                    histories=parsed_histories,
+                    inviews=parsed_inviews,
+                    user_ids=user_ids,
+                    chunk_size=batch_size,
+                )
+                lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
+                f.writelines(lines)
+                total_written += len(lines)
             elif retriever_type == "emb":
                 rank_strings = retriever.rank_inviews_batch(parsed_histories, parsed_inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
@@ -145,6 +155,7 @@ def generate_mind_predictions(
     with zipfile.ZipFile(zip_pred_file, "r") as zf:
         names = zf.namelist()
         assert names == ["prediction.txt"], f"Invalid zip contents: {names}"
+        assert not any("__MACOSX" in n for n in names), f"Disallowed __MACOSX file found in archive: {names}"
 
     print(f"✓ MIND submission package ready: {zip_pred_file}")
     print(f"  Archive contains: {names}")

@@ -184,3 +184,91 @@ def get_user_top_categories(
         
     top_items = [cat for cat, _ in Counter(cats).most_common(top_k)]
     return set(top_items)
+
+
+def build_article_feature_arrays(
+    articles_df: pl.DataFrame,
+    popularity_lookup: Dict[int, float],
+    article_id_to_idx: Dict[int, int],
+    category_to_id: Optional[Dict[str, int]] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, int]]:
+    """Build pre-indexed arrays for O(1) array-based feature lookups.
+    
+    Instead of dict.get() per candidate, these arrays enable:
+        popularity_arr[embedding_indices]  — vectorized popularity lookup
+        pub_timestamps[embedding_indices]  — vectorized freshness computation
+        category_ids[embedding_indices]    — vectorized category match
+    
+    Args:
+        articles_df: Articles metadata DataFrame.
+        popularity_lookup: Dict mapping article_id -> popularity float.
+        article_id_to_idx: Dict mapping article_id -> embedding index (same as used for embeddings).
+        category_to_id: Optional pre-existing category string -> int mapping.
+        
+    Returns:
+        Tuple of:
+          - popularity_arr: (N_embedding_slots,) float32, indexed by embedding idx
+          - pub_timestamps: (N_embedding_slots,) float64, unix timestamps in seconds (0.0 if missing)
+          - category_ids: (N_embedding_slots,) int32, integer category IDs (0 = unknown)
+          - category_to_id: Dict[str, int] mapping category strings to their integer IDs
+    """
+    max_idx = max(article_id_to_idx.values()) if article_id_to_idx else -1
+    n_slots = max_idx + 1
+    
+    popularity_arr = np.zeros(n_slots, dtype=np.float32)
+    pub_timestamps = np.zeros(n_slots, dtype=np.float64)
+    category_ids = np.zeros(n_slots, dtype=np.int32)
+    
+    if category_to_id is None:
+        category_to_id = {"": 0}
+    elif "" not in category_to_id:
+        category_to_id[""] = len(category_to_id)
+        
+    pub_lookup, cat_lookup = build_article_metadata_lookups(articles_df)
+    
+    for aid, idx in article_id_to_idx.items():
+        if idx < 0 or idx >= n_slots:
+            continue
+            
+        popularity_arr[idx] = popularity_lookup.get(aid, 0.0)
+        
+        pub_time = pub_lookup.get(aid)
+        if pub_time is not None:
+            pub_timestamps[idx] = pub_time.timestamp()
+            
+        cat_str = cat_lookup.get(aid, "")
+        if cat_str not in category_to_id:
+            category_to_id[cat_str] = len(category_to_id)
+        category_ids[idx] = category_to_id[cat_str]
+        
+    return popularity_arr, pub_timestamps, category_ids, category_to_id
+
+
+def compute_freshness_hours_batch(
+    candidate_indices: np.ndarray,
+    impression_timestamp: float,  # unix timestamp in seconds
+    pub_timestamps: np.ndarray,   # from build_article_feature_arrays
+) -> np.ndarray:
+    """Vectorized freshness computation for a batch of candidates."""
+    c_pub_times = pub_timestamps[candidate_indices]
+    
+    delta_seconds = impression_timestamp - c_pub_times
+    hours = np.maximum(0.0, delta_seconds / 3600.0)
+    
+    # If pub time was missing (0.0), set freshness to 0.0 to match existing logic
+    hours = np.where(c_pub_times == 0.0, 0.0, hours)
+    
+    return hours
+
+
+def compute_category_match_batch(
+    candidate_indices: np.ndarray,
+    user_top_category_ids: np.ndarray,  # int array of user's top category IDs
+    category_ids: np.ndarray,           # from build_article_feature_arrays
+) -> np.ndarray:
+    """Vectorized category match for a batch of candidates."""
+    c_cats = category_ids[candidate_indices]
+    if len(user_top_category_ids) == 0:
+        return np.zeros_like(candidate_indices, dtype=np.float32)
+    match = np.isin(c_cats, user_top_category_ids)
+    return match.astype(np.float32)

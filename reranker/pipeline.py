@@ -30,6 +30,7 @@ from features.session import compute_session_features
 from features.article import (
     build_popularity_lookup,
     build_article_metadata_lookups,
+    build_article_feature_arrays,
     compute_freshness_hours,
     compute_category_match,
     get_user_top_categories,
@@ -97,6 +98,44 @@ class TwoStagePipeline:
 
         self.lambda_decay = float(self.config.get("embeddings", {}).get("lambda_decay", 0.5))
         self.max_hist_len = int(self.config.get("embeddings", {}).get("history_max_len", 30))
+
+        # Precompute vectorized article feature lookup arrays
+        self.popularity_arr, self.pub_timestamps, self.category_ids, self.category_to_id = build_article_feature_arrays(
+            self.articles_df, self.popularity_lookup, self.article_id_to_idx
+        )
+
+        max_aid = 0
+        if self.article_id_to_idx:
+            max_aid = max(max_aid, max(self.article_id_to_idx.keys()))
+        if self.popularity_lookup:
+            max_aid = max(max_aid, max(self.popularity_lookup.keys()))
+        self.use_direct_arrays = (0 <= max_aid < 20_000_000)
+        if self.use_direct_arrays:
+            self.pop_by_aid = np.zeros(max_aid + 1, dtype=np.float32)
+            for aid, p in self.popularity_lookup.items():
+                if 0 <= aid <= max_aid:
+                    self.pop_by_aid[aid] = p
+
+            self.pub_by_aid = np.zeros(max_aid + 1, dtype=np.float64)
+            for aid, dt in self.pub_lookup.items():
+                if dt is not None and 0 <= aid <= max_aid:
+                    self.pub_by_aid[aid] = dt.timestamp()
+
+            self.cat_by_aid = np.zeros(max_aid + 1, dtype=np.int32)
+            for aid, c in self.cat_lookup.items():
+                if c and 0 <= aid <= max_aid:
+                    if c not in self.category_to_id:
+                        self.category_to_id[c] = len(self.category_to_id)
+                    self.cat_by_aid[aid] = self.category_to_id[c]
+
+            self.pad_idx = len(self.embeddings) if self.embeddings is not None else 0
+            self.eidx_by_aid = np.full(max_aid + 1, self.pad_idx, dtype=np.int32)
+            for aid, idx in self.article_id_to_idx.items():
+                if 0 <= aid <= max_aid:
+                    self.eidx_by_aid[aid] = idx
+
+            dim = self.embeddings.shape[1] if self.embeddings is not None and len(self.embeddings) > 0 else 0
+            self.emb_table = np.vstack([self.embeddings, np.zeros((1, dim), dtype=np.float32)]) if dim > 0 else np.zeros((self.pad_idx + 1, 0), dtype=np.float32)
 
         # 4. Load Stage 2 Re-Ranker
         if model_path is None:
@@ -172,12 +211,28 @@ class TwoStagePipeline:
             global_mean=self.global_mean,
         )[0]
 
+        inview_arr = np.array([int(aid) for aid in inview_ids], dtype=np.int64)
+        use_direct = (
+            self.use_direct_arrays
+            and k > 0
+            and np.all((inview_arr >= 0) & (inview_arr < len(self.pop_by_aid)))
+        )
+
         dim = self.embeddings.shape[1] if self.embeddings is not None and len(self.embeddings) > 0 else 0
         cand_embs = np.zeros((k, dim), dtype=np.float32)
         for j, aid in enumerate(inview_ids):
             e_idx = self.article_id_to_idx.get(int(aid))
             if e_idx is not None:
                 cand_embs[j] = self.embeddings[e_idx]
+        if use_direct:
+            cand_eidx = self.eidx_by_aid[inview_arr]
+            cand_embs = self.emb_table[cand_eidx]
+        else:
+            cand_embs = np.zeros((k, dim), dtype=np.float32)
+            for j, aid in enumerate(inview_arr):
+                e_idx = self.article_id_to_idx.get(aid)
+                if e_idx is not None:
+                    cand_embs[j] = self.embeddings[e_idx]
 
         # Cosine similarities
         cosines = compute_user_candidate_cosine(user_vec, cand_embs)
@@ -185,8 +240,7 @@ class TwoStagePipeline:
         
         nrms_scores_dict = {}
         if self.use_attention and self.nrms_scorer is not None:
-            # Construct history embeddings (padded/truncated to 20)
-            HISTORY_SIZE = 20
+            HISTORY_SIZE = self.max_hist_len
             hist_embs = np.zeros((HISTORY_SIZE, dim), dtype=np.float32)
             hist_truncated = history_clean[:HISTORY_SIZE]
             for i, aid in enumerate(hist_truncated):
@@ -221,9 +275,144 @@ class TwoStagePipeline:
             feats[j, 4] = compute_freshness_hours(aid_int, impression_time, self.pub_lookup)
             feats[j, 5] = compute_category_match(aid_int, top_cats, self.cat_lookup)
             feats[j, 6] = s_count
+        # Feature 1: click_count
+        feats[:, 1] = c_count
+        # Feature 2: user_emb_cosine
+        feats[:, 2] = cosines
+        # Feature 6: session_click_count
+        feats[:, 6] = s_count
+
+        if use_direct:
+            # Feature 3: popularity
+            feats[:, 3] = self.pop_by_aid[inview_arr]
+
+            # Feature 4: freshness_hours
+            if impression_time is not None:
+                imp_ts = impression_time.timestamp() if isinstance(impression_time, datetime) else float(impression_time)
+                pub_ts = self.pub_by_aid[inview_arr]
+                valid_t = (pub_ts > 0.0)
+                delta_h = np.maximum(0.0, (imp_ts - pub_ts) / 3600.0)
+                feats[:, 4] = np.where(valid_t, delta_h.astype(np.float32), 0.0)
+
+            # Feature 5: category_match
+            if top_cats:
+                top_cat_ids = np.array([self.category_to_id[c] for c in top_cats if c in self.category_to_id], dtype=np.int32)
+                if len(top_cat_ids) > 0:
+                    cand_c_ids = self.cat_by_aid[inview_arr]
+                    has_m = np.isin(cand_c_ids, top_cat_ids)
+                    feats[:, 5] = ((cand_c_ids > 0) & has_m).astype(np.float32)
+        else:
+            for j, aid_int in enumerate(inview_arr):
+                feats[j, 3] = self.popularity_lookup.get(aid_int, 0.0)
+                feats[j, 4] = compute_freshness_hours(aid_int, impression_time, self.pub_lookup)
+                feats[j, 5] = compute_category_match(aid_int, top_cats, self.cat_lookup)
+
+        # Feature 0: Stage 1 scores
+        for j, aid_int in enumerate(inview_arr):
+            feats[j, 0] = float(s1_scores.get(int(aid_int), 0.0))
             if self.use_attention:
                 feats[j, 7] = nrms_scores_dict.get(aid_int, 0.0)
+                feats[j, 7] = nrms_scores_dict.get(int(aid_int), 0.0)
 
         # 3. Stage 2 GBDT Re-Ranking
         reranked_scores = self.reranker.predict(feats)
         return {int(aid): float(reranked_scores[j]) for j, aid in enumerate(inview_ids)}
+
+    def rank_impressions_batch(
+        self,
+        histories: List[List[int]],
+        inviews: List[List[int]],
+        impression_times: Optional[List[Any]] = None,
+        user_ids: Optional[List[Any]] = None,
+        session_ids: Optional[List[Any]] = None,
+        chunk_size: int = 4096,
+    ) -> List[str]:
+        """Vectorized batch ranking for test set submission generation.
+        
+        Processes in chunks of `chunk_size` impressions using GPU Stage 1 retrieval,
+        batched feature matrix assembly, and LightGBM batch prediction.
+        Returns a list of rank strings like '[3,2,4,1]'.
+        """
+        from features.build import build_feature_matrix_from_data
+        
+        n = len(inviews)
+        if n == 0:
+            return []
+            
+        ranked_strings = []
+        for start_i in range(0, n, chunk_size):
+            end_i = min(start_i + chunk_size, n)
+            c_hist = histories[start_i:end_i]
+            c_inv = inviews[start_i:end_i]
+            c_times = impression_times[start_i:end_i] if impression_times is not None else [None] * (end_i - start_i)
+            c_users = user_ids[start_i:end_i] if user_ids is not None else [None] * (end_i - start_i)
+            c_sessions = session_ids[start_i:end_i] if session_ids is not None else [None] * (end_i - start_i)
+            
+            c_counts = [len(inv) if inv is not None else 0 for inv in c_inv]
+            total_cands = sum(c_counts)
+            
+            if total_cands == 0:
+                ranked_strings.extend(["[]"] * (end_i - start_i))
+                continue
+                
+            # Stage 1 candidate scoring
+            if self.retriever_type == "emb":
+                s1_scores_list = self.retriever.score_inviews_batch(c_hist, c_inv, chunk_size=2048)
+            elif self.retriever_type == "bm25":
+                s1_scores_list = []
+                for h, inv in zip(c_hist, c_inv):
+                    if not inv:
+                        s1_scores_list.append({})
+                    else:
+                        q = self.retriever.build_query_from_history(h or [])
+                        s1_scores_list.append(self.retriever.score_inview(q, inv))
+            else:
+                s1_scores_list = []
+                for h, inv in zip(c_hist, c_inv):
+                    if not inv:
+                        s1_scores_list.append({})
+                    else:
+                        u = self.retriever.build_user_vector(h or [])
+                        s1_scores_list.append(self.retriever.score_inview(u, inv))
+                        
+            # Build mini-DataFrame for chunk
+            data_dict = {
+                "article_ids_inview": c_inv,
+                "article_id_fixed": c_hist,
+                "impression_time": c_times,
+            }
+            if any(u is not None for u in c_users):
+                data_dict["user_id"] = c_users
+            if any(s is not None for s in c_sessions):
+                data_dict["session_id"] = c_sessions
+                
+            chunk_behaviors = pl.DataFrame(data_dict)
+            
+            feats, _, group_sizes = build_feature_matrix_from_data(
+                behaviors_df=chunk_behaviors,
+                articles_df=self.articles_df,
+                embeddings=self.embeddings,
+                article_id_to_idx=self.article_id_to_idx,
+                popularity_lookup=self.popularity_lookup,
+                lambda_decay=self.lambda_decay,
+                max_hist_len=self.max_hist_len,
+                global_mean=self.global_mean,
+                stage1_scores=s1_scores_list,
+                has_labels=False,
+            )
+            
+            # Predict
+            pred_scores = self.reranker.predict(feats)
+            
+            # Extract rank string per impression
+            offset = 0
+            for g_len in group_sizes:
+                if g_len == 0:
+                    ranked_strings.append("[]")
+                else:
+                    sc = pred_scores[offset : offset + g_len]
+                    ranks = np.argsort(np.argsort(sc)[::-1]) + 1
+                    ranked_strings.append("[" + ",".join(map(str, ranks)) + "]")
+                    offset += g_len
+                    
+        return ranked_strings
