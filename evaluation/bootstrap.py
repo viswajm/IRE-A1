@@ -103,8 +103,13 @@ def compute_paired_bootstrap_ci(
     
     Returns CI for each metric's delta (A - B).
     """
-    valid_true, valid_pred_a = filter_valid_samples(labels, predictions_a)
-    _, valid_pred_b = filter_valid_samples(labels, predictions_b)
+    valid_true, valid_pred_a, valid_pred_b = [], [], []
+    for yt, yp_a, yp_b in zip(labels, predictions_a, predictions_b):
+        sum_val = np.sum(yt)
+        if 0 < sum_val < len(yt):
+            valid_true.append(yt)
+            valid_pred_a.append(yp_a)
+            valid_pred_b.append(yp_b)
     
     n_samples = len(valid_true)
     if n_samples == 0:

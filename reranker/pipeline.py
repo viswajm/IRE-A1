@@ -312,7 +312,6 @@ class TwoStagePipeline:
             feats[j, 0] = float(s1_scores.get(int(aid_int), 0.0))
             if self.use_attention:
                 feats[j, 7] = nrms_scores_dict.get(aid_int, 0.0)
-                feats[j, 7] = nrms_scores_dict.get(int(aid_int), 0.0)
 
         # 3. Stage 2 GBDT Re-Ranking
         reranked_scores = self.reranker.predict(feats)

@@ -27,11 +27,8 @@ def test_rank_predictions_by_score_guideline_example():
     ranks2 = rank_predictions_by_score(scores2)
     assert np.array_equal(ranks2, np.array([1, 3, 2]))
 
-def test_submission_zip_structure():
-
 def test_rank_predictions_by_score_mind_guideline_example():
     """
-    Test that the zipped submission package strictly contains only 'predictions.txt' at root.
     Test against exact example in MIND CodaLab submission guidelines:
     Given impression 24481:
     Candidate News: N125045 N87192 N73556 N20417

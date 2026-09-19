@@ -276,6 +276,7 @@ class EmbeddingRetriever:
 
             scores = (inview_embs * user_vecs_expanded).sum(dim=-1)
             scores = torch.nan_to_num(scores, nan=0.0).cpu().numpy()
+            scores[np.array(flat_inview_idx) == self.unknown_idx] = 0.0
 
         ranked_strings = []
         for i in range(batch_size):
@@ -346,6 +347,7 @@ class EmbeddingRetriever:
 
             scores = (inview_embs * user_vecs_expanded).sum(dim=-1)
             scores = torch.nan_to_num(scores, nan=0.0).cpu().numpy()
+            scores[np.array(flat_inview_idx) == self.unknown_idx] = 0.0
 
         scores_out = []
         for i in range(batch_size):
@@ -391,7 +393,7 @@ def evaluate_embedding_recall(config_path: str, max_impressions: Optional[int] =
     if max_impressions is not None and len(val_df) > max_impressions:
         val_df = val_df.head(max_impressions)
 
-    ks = config["bm25"]["top_k_eval"]
+    ks = config.get("embeddings", {}).get("top_k_eval", config["bm25"]["top_k_eval"])
     hits_at_k = {k: 0 for k in ks}
     total_clicked = 0
     total_evaluated = 0

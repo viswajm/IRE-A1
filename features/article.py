@@ -44,7 +44,7 @@ def build_popularity_lookup(
         clicked_series = train_behaviors_df[clicked_col].explode().drop_nulls()
         if len(clicked_series) > 0:
             counts_df = clicked_series.value_counts()
-            total_clicks = counts_df.columns[1]
+            total_clicks = "count"
             tot = counts_df[total_clicks].sum()
             if tot > 0:
                 aids = counts_df[counts_df.columns[0]].to_list()

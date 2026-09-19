@@ -162,7 +162,7 @@ def build_feature_matrix_from_data(
     features[:, 6] = np.repeat(session_counts.astype(np.float32), group_sizes)
 
     # 4. Flatten all candidate IDs across all impressions
-    flat_cands = np.fromiter((int(aid) for inv in inview_list if inv for aid in inv), dtype=np.int64, count=total_candidates)
+    flat_cands = np.fromiter((int(aid) for inv in inview_list if inv for aid in inv if aid is not None), dtype=np.int64, count=total_candidates)
 
     dim = embeddings.shape[1] if embeddings is not None and len(embeddings) > 0 else 0
     pad_idx = len(embeddings) if embeddings is not None else 0
@@ -236,7 +236,6 @@ def build_feature_matrix_from_data(
         # Fallback for sparse non-consecutive IDs
         for row_i, aid in enumerate(flat_cands):
             features[row_i, 3] = popularity_lookup.get(aid, 0.0)
-            imp_i = 0  # will be computed per-impression
         cand_offset = 0
         for imp_idx in range(n_impressions):
             inview = inview_list[imp_idx]

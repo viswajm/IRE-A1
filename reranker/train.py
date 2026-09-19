@@ -146,15 +146,6 @@ def train_reranker_pipeline(
 
     reranker = ReRanker(**lgbm_params)
     t0 = time.time()
-    reranker.train(
-        X_train=X_train,
-        y_train=y_train,
-        groups_train=groups_train,
-        X_val=X_val,
-        y_val=y_val,
-        groups_val=groups_val,
-        feature_names=feature_names,
-    )
     try:
         reranker.train(
             X_train=X_train,
