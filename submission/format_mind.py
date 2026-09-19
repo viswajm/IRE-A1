@@ -97,25 +97,7 @@ def generate_mind_predictions(
             ]
 
             if use_reranker and pipeline is not None:
-                for imp_id, u_id, hist_ids, inview_ids in zip(imp_ids, user_ids, parsed_histories, parsed_inviews):
-                    if not inview_ids:
-                        f.write(f"{imp_id} []\n")
-                        total_written += 1
-                        continue
-
-                    scores_dict = pipeline.score_impression(
-                        history=hist_ids,
-                        inview_ids=inview_ids,
-                        impression_time=None,
-                        user_id=u_id,
-                        session_id=None,
-                        session_click_count=0,
-                    )
-                    scores_arr = [scores_dict.get(aid, 0.0) for aid in inview_ids]
-                    ranks = rank_predictions_by_score(scores_arr)
-                    ranks_str = "[" + ",".join(map(str, ranks)) + "]"
-                    f.write(f"{imp_id} {ranks_str}\n")
-                    total_written += 1
+                # Use batch prediction directly (sequential loop removed)
                 rank_strings = pipeline.rank_impressions_batch(
                     histories=parsed_histories,
                     inviews=parsed_inviews,

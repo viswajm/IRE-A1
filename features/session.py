@@ -38,16 +38,17 @@ def compute_session_features(
         return np.zeros(0, dtype=np.int32)
 
     # Case 1: Native session_id column exists (EB-NeRD)
-    if session_col in behaviors_df.columns:
+    if session_col in behaviors_df.columns and behaviors_df.schema[session_col] != pl.Null:
         # Calculate number of clicks per impression
+        imp_clicks_expr = pl.col(clicked_col).list.len().fill_null(0) if clicked_col in behaviors_df.columns else pl.lit(0)
         df = behaviors_df.with_columns([
-            pl.col(clicked_col).list.len().fill_null(0).alias("_imp_clicks"),
+            imp_clicks_expr.alias("_imp_clicks"),
             pl.int_range(0, pl.len()).alias("_row_id"),
         ])
         
         # Sort by session_id and time/row to compute cumulative clicks within session
         sort_cols = [session_col]
-        if time_col in df.columns:
+        if time_col in df.columns and behaviors_df.schema[time_col] != pl.Null:
             sort_cols.append(time_col)
         sort_cols.append("_row_id")
         
@@ -66,9 +67,10 @@ def compute_session_features(
         return df_orig["session_click_count"].to_numpy().astype(np.int32)
 
     # Case 2: Heuristic 30-min window based on user_id and impression_time (MIND)
-    if user_col in behaviors_df.columns and time_col in behaviors_df.columns:
+    if user_col in behaviors_df.columns and time_col in behaviors_df.columns and behaviors_df.schema[user_col] != pl.Null and behaviors_df.schema[time_col] != pl.Null:
+        imp_clicks_expr = pl.col(clicked_col).list.len().fill_null(0) if clicked_col in behaviors_df.columns else pl.lit(0)
         df = behaviors_df.with_columns([
-            pl.col(clicked_col).list.len().fill_null(0).alias("_imp_clicks"),
+            imp_clicks_expr.alias("_imp_clicks"),
             pl.int_range(0, pl.len()).alias("_row_id"),
         ])
         
