@@ -1,10 +1,7 @@
 import argparse
 import sys
-import os
-import gc
-import yaml
 from pathlib import Path
-import datetime as dt
+import yaml
 
 import polars as pl
 import numpy as np
@@ -24,27 +21,11 @@ from ebrec.utils._behaviors import (
     add_prediction_scores,
     truncate_history,
 )
-from ebrec.utils._python import rank_predictions_by_score
-from ebrec.models.newsrec.dataloader import NRMSDataLoaderPretransform, NRMSDataLoader
+from ebrec.models.newsrec.dataloader import NRMSDataLoader
 from ebrec.models.newsrec.model_config import hparams_nrms_docvec
 from ebrec.models.newsrec.nrms_docvec import NRMSDocVec
 from ebrec.evaluation import MetricEvaluator, AucScore, NdcgScore, MrrScore
-
-def load_behaviors(path: Path, history_size: int = 30) -> pl.DataFrame:
-    df = pl.read_parquet(path)
-    if "article_id_fixed" in df.columns:
-        df = df.with_columns(
-            pl.col("article_id_fixed").alias("article_id_history")
-        )
-    # Truncate history
-    df = df.pipe(
-        truncate_history,
-        column="article_id_history",
-        history_size=history_size,
-        padding_value=0,
-        enable_warning=False,
-    )
-    return df
+from features.attention import load_behaviors
 
 def run_baseline(config_path: str):
     with open(config_path) as f:

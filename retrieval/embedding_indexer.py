@@ -1,5 +1,4 @@
 import argparse
-import json
 import sys
 from pathlib import Path
 from typing import Dict, Any
@@ -18,7 +17,6 @@ if str(src_dir) not in sys.path:
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from ebrec.utils._articles import load_article_id_embeddings
 
 def build_ebnerd_embeddings(config: Dict[str, Any], index_dir: Path):
     proc_dir = Path(config["paths"]["processed_dir"])

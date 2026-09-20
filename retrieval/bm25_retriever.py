@@ -102,6 +102,7 @@ class BM25Retriever:
         self,
         histories: List[Optional[List[int]]],
         inviews: List[List[int]],
+        **kwargs,
     ) -> List[Dict[int, float]]:
         """Batch BM25 scoring for a list of impressions.
 

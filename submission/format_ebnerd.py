@@ -1,9 +1,8 @@
 import argparse
-import os
 import sys
 import zipfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 # Ensure project root and src/ are in sys.path
 root_dir = Path(__file__).resolve().parent.parent
@@ -12,10 +11,6 @@ if str(src_dir) not in sys.path:
     sys.path.insert(0, str(src_dir))
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
-
-import numpy as np
-import polars as pl
-from tqdm import tqdm
 
 from ebrec.utils._python import rank_predictions_by_score
 from ebrec.utils._behaviors import ebnerd_from_path
@@ -64,6 +59,7 @@ def generate_ebnerd_predictions(
     print(f"Testset directory: {testset_dir}")
     
     pipeline = None
+    retriever = None
     if use_reranker:
         from reranker.pipeline import TwoStagePipeline
         pipeline = TwoStagePipeline("config/ebnerd.yaml", retriever_type=retriever_type, model_path=reranker_model)

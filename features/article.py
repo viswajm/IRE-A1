@@ -8,7 +8,7 @@ Engineers candidate article features:
    any of the user's top-3 historical clicked categories.
 """
 
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Optional, Sequence, Set, Tuple
 from collections import Counter
 from datetime import datetime
 import numpy as np

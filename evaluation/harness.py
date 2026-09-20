@@ -3,7 +3,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Any, Tuple, Optional
+from typing import Dict, List, Optional
 import numpy as np
 import polars as pl
 import yaml
@@ -24,7 +24,6 @@ from ebrec.evaluation import (
     NdcgScore,
     IntralistDiversity,
     Novelty,
-    Coverage,
 )
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
@@ -57,6 +56,7 @@ def evaluate_retriever_pipeline(
 
     # Initialize retriever / pipeline
     pipeline = None
+    retriever = None
     if use_reranker:
         from reranker.pipeline import TwoStagePipeline
         pipeline = TwoStagePipeline(config_path, retriever_type=retriever_type, model_path=reranker_model)

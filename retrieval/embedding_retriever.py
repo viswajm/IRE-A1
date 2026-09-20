@@ -3,7 +3,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import List, Dict, Tuple, Optional, Any
+from typing import List, Dict, Tuple, Optional
 import numpy as np
 import polars as pl
 import yaml
@@ -18,8 +18,6 @@ if str(src_dir) not in sys.path:
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from ebrec.utils._decay import exponential_decay_weights
-from ebrec.utils._python import rank_predictions_by_score
 
 class EmbeddingRetriever:
     def __init__(self, config_path: str, device: Optional[str] = None):

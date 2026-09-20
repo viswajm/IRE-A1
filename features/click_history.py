@@ -6,7 +6,7 @@ Engineers features from user historical clicked articles (article_id_fixed):
    (exponential decay) and candidate article embeddings.
 """
 
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, Optional, Sequence
 import numpy as np
 import polars as pl
 import torch

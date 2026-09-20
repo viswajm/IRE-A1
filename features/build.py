@@ -16,7 +16,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 import polars as pl
 import yaml
@@ -34,13 +34,11 @@ from datetime import datetime
 from features.click_history import (
     compute_click_counts,
     compute_user_embeddings,
-    compute_user_candidate_cosine,
 )
 from features.session import compute_session_features
 from features.article import (
     build_popularity_lookup,
     build_article_metadata_lookups,
-    build_article_feature_arrays,
     compute_freshness_hours,
     compute_category_match,
     get_user_top_categories,
@@ -172,9 +170,9 @@ def build_feature_matrix_from_data(
     if len(flat_cands) > 0:
         max_aid = max(max_aid, int(np.max(flat_cands)))
     if article_id_to_idx:
-        max_aid = max(max_aid, max(article_id_to_idx.keys()))
+        max_aid = max(max_aid, max(article_id_to_idx))
     if popularity_lookup:
-        max_aid = max(max_aid, max(popularity_lookup.keys()))
+        max_aid = max(max_aid, max(popularity_lookup))
 
     use_direct_arrays = (0 <= max_aid < 20_000_000)
 

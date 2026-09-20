@@ -6,7 +6,7 @@ Stage 2: LightGBM GBDT Re-Ranker over behavioral features.
 
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Tuple, Any
+from typing import Dict, List, Optional, Union, Any
 from datetime import datetime
 import numpy as np
 import polars as pl
@@ -22,11 +22,9 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from features.click_history import (
-    compute_click_counts,
     compute_user_embeddings,
     compute_user_candidate_cosine,
 )
-from features.session import compute_session_features
 from features.article import (
     build_popularity_lookup,
     build_article_metadata_lookups,
@@ -106,9 +104,9 @@ class TwoStagePipeline:
 
         max_aid = 0
         if self.article_id_to_idx:
-            max_aid = max(max_aid, max(self.article_id_to_idx.keys()))
+            max_aid = max(max_aid, max(self.article_id_to_idx))
         if self.popularity_lookup:
-            max_aid = max(max_aid, max(self.popularity_lookup.keys()))
+            max_aid = max(max_aid, max(self.popularity_lookup))
         self.use_direct_arrays = (0 <= max_aid < 20_000_000)
         if self.use_direct_arrays:
             self.pop_by_aid = np.zeros(max_aid + 1, dtype=np.float32)

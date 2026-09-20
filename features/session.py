@@ -6,8 +6,6 @@ Engineers within-session interaction patterns:
    - For MIND: uses temporal heuristic (same user within a 30-minute window).
 """
 
-from typing import Optional
-from datetime import timedelta
 import numpy as np
 import polars as pl
 
