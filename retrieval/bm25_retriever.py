@@ -12,6 +12,37 @@ import bm25s
 # Token pattern matching bm25s default tokenization at index-build time
 _BM25_TOKEN_PATTERN = re.compile(r"(?u)\b\w\w+\b")
 
+def combine_hybrid_scores(
+    bm25_dict: Dict[int, float],
+    emb_dict: Dict[int, float],
+    inview_ids: List[int],
+    alpha: float = 0.5,
+) -> Dict[int, float]:
+    """Combine BM25 lexical scores and Embedding cosine scores with per-impression min-max scaling.
+    
+    Ensures that BM25 scores (typically 0..25) and cosine similarities (-1..1) are normalized
+    to [0, 1] relative to the candidate set before computing the convex combination.
+    """
+    if not inview_ids:
+        return {}
+
+    b_vals = [bm25_dict.get(int(aid), 0.0) for aid in inview_ids]
+    min_b, max_b = min(b_vals), max(b_vals)
+    rng_b = max_b - min_b
+
+    e_vals = [emb_dict.get(int(aid), 0.0) for aid in inview_ids]
+    min_e, max_e = min(e_vals), max(e_vals)
+    rng_e = max_e - min_e
+
+    hybrid_scores = {}
+    for aid in inview_ids:
+        aid_int = int(aid)
+        b_norm = (bm25_dict.get(aid_int, 0.0) - min_b) / rng_b if rng_b > 1e-7 else 0.0
+        e_norm = (emb_dict.get(aid_int, 0.0) - min_e) / rng_e if rng_e > 1e-7 else 0.5
+        hybrid_scores[aid_int] = alpha * b_norm + (1.0 - alpha) * e_norm
+
+    return hybrid_scores
+
 class BM25Retriever:
     def __init__(self, config_path: str):
         with open(config_path) as f:

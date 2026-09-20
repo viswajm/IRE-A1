@@ -39,7 +39,7 @@ if str(src_dir) not in sys.path:
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
-from retrieval.bm25_retriever import BM25Retriever
+from retrieval.bm25_retriever import BM25Retriever, combine_hybrid_scores
 from retrieval.embedding_retriever import EmbeddingRetriever
 
 
@@ -102,16 +102,26 @@ class HybridRetriever:
 
         bm25_arr = np.array(flat_bm25, dtype=np.float32)
         emb_arr  = np.array(flat_emb,  dtype=np.float32)
-        fused    = alpha * bm25_arr + (1.0 - alpha) * emb_arr
 
-        # --- per-impression ranking via np.argsort ----------------------
+        # --- per-impression min-max normalized ranking via np.argsort ---
         ranked_strings: List[str] = []
         for i, inv in enumerate(inviews):
             s, e = row_splits[i], row_splits[i + 1]
             if s == e:
                 ranked_strings.append("[]")
             else:
-                sc = fused[s:e]
+                b_slice = bm25_arr[s:e]
+                e_slice = emb_arr[s:e]
+                
+                b_min, b_max = float(b_slice.min()), float(b_slice.max())
+                b_rng = b_max - b_min
+                b_norm = (b_slice - b_min) / b_rng if b_rng > 1e-7 else np.zeros_like(b_slice)
+                
+                e_min, e_max = float(e_slice.min()), float(e_slice.max())
+                e_rng = e_max - e_min
+                e_norm = (e_slice - e_min) / e_rng if e_rng > 1e-7 else np.full_like(e_slice, 0.5)
+                
+                sc = alpha * b_norm + (1.0 - alpha) * e_norm
                 # argsort descending → rank positions (1-indexed)
                 ranks = np.argsort(np.argsort(-sc)) + 1
                 ranked_strings.append("[" + ",".join(map(str, ranks.tolist())) + "]")
@@ -148,7 +158,6 @@ class HybridRetriever:
 
         bm25_arr = np.array(flat_bm25, dtype=np.float32)
         emb_arr  = np.array(flat_emb,  dtype=np.float32)
-        fused    = alpha * bm25_arr + (1.0 - alpha) * emb_arr
 
         results: List[Dict[int, float]] = []
         for i, inv in enumerate(inviews):
@@ -156,8 +165,20 @@ class HybridRetriever:
             if s == e or not inv:
                 results.append({})
             else:
+                b_slice = bm25_arr[s:e]
+                e_slice = emb_arr[s:e]
+                
+                b_min, b_max = float(b_slice.min()), float(b_slice.max())
+                b_rng = b_max - b_min
+                b_norm = (b_slice - b_min) / b_rng if b_rng > 1e-7 else np.zeros_like(b_slice)
+                
+                e_min, e_max = float(e_slice.min()), float(e_slice.max())
+                e_rng = e_max - e_min
+                e_norm = (e_slice - e_min) / e_rng if e_rng > 1e-7 else np.full_like(e_slice, 0.5)
+                
+                sc = alpha * b_norm + (1.0 - alpha) * e_norm
                 results.append({
-                    flat_aids[j]: float(fused[j])
+                    flat_aids[j]: float(sc[j - s])
                     for j in range(s, e)
                 })
         return results
@@ -254,9 +275,5 @@ class HybridRetriever:
         bm25_s = self.bm25.score_inview(query, inview_ids)
         u_vec = self.emb.build_user_vector(history)
         emb_s = self.emb.score_inview(u_vec, inview_ids)
-        return {
-            int(aid): self.alpha * bm25_s.get(int(aid), 0.0)
-                      + (1.0 - self.alpha) * emb_s.get(int(aid), 0.0)
-            for aid in inview_ids
-        }
+        return combine_hybrid_scores(bm25_s, emb_s, inview_ids, alpha=self.alpha)
 

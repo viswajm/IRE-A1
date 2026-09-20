@@ -15,7 +15,7 @@ if str(root_dir) not in sys.path:
 import polars as pl
 
 from ebrec.utils._python import rank_predictions_by_score
-from retrieval.bm25_retriever import BM25Retriever
+from retrieval.bm25_retriever import BM25Retriever, combine_hybrid_scores
 from retrieval.embedding_retriever import EmbeddingRetriever
 from retrieval.hybrid_retriever import HybridRetriever
 
@@ -32,20 +32,27 @@ def generate_mind_predictions(
     use_reranker: bool = False,
     reranker_model: Optional[str] = None,
 ):
-    parquet_path = Path("data/raw/mind/large_test/behaviors.parquet")
-    tsv_path = Path("data/raw/mind/large_test/behaviors.tsv")
-
-    if not parquet_path.exists() and not tsv_path.exists():
-        print("[WARNING] MIND large test behaviors file not found.")
-        print("Please download and unzip MINDlarge_test.zip to generate leaderboard predictions.")
-        return
-
     out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
-    raw_pred_txt = out_dir / "predictions.txt"
     raw_pred_txt = out_dir / "prediction.txt"
     suffix = f"_{retriever_type}_reranked" if use_reranker else f"_{retriever_type}"
     zip_pred_file = out_dir / f"predictions_mind{suffix}.zip"
+
+    # Prioritize large test set; fall back to small dev
+    large_test_dir = Path("data/raw/mind/large_test")
+    small_dev_dir = Path("data/raw/mind/small_dev")
+    if (large_test_dir / "behaviors.parquet").exists() or (large_test_dir / "behaviors.tsv").exists():
+        test_dir = large_test_dir
+    else:
+        test_dir = small_dev_dir
+
+    tsv_path = test_dir / "behaviors.tsv"
+    parquet_path = test_dir / "behaviors.parquet"
+
+    if not tsv_path.exists() and not parquet_path.exists():
+        print(f"[WARNING] Neither behaviors.parquet nor behaviors.tsv found in {test_dir}.")
+        print("Run `python pipeline/download.py` or `python pipeline/convert_large_test.py` first.")
+        return
 
     print(f"\n=== Generating MIND Codabench Predictions ({retriever_type.upper()}{' + RERANKER' if use_reranker else ''}) ===")
     
@@ -106,14 +113,14 @@ def generate_mind_predictions(
                     histories=parsed_histories,
                     inviews=parsed_inviews,
                     user_ids=user_ids,
-                    chunk_size=batch_size,
+                    chunk_size=min(batch_size, 4096),
                 )
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
                 total_written += len(lines)
             elif retriever_type in ("emb", "hybrid"):
                 # Both emb and hybrid expose the same rank_inviews_batch interface.
-                # Hybrid uses GPU-batch embedding + CPU BM25 with numpy fusion.
+                # Hybrid uses GPU-batch embedding + CPU BM25 with normalized numpy fusion.
                 rank_strings = retriever.rank_inviews_batch(parsed_histories, parsed_inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)

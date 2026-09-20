@@ -14,7 +14,7 @@ if str(root_dir) not in sys.path:
 
 from ebrec.utils._python import rank_predictions_by_score
 from ebrec.utils._behaviors import ebnerd_from_path
-from retrieval.bm25_retriever import BM25Retriever
+from retrieval.bm25_retriever import BM25Retriever, combine_hybrid_scores
 from retrieval.embedding_retriever import EmbeddingRetriever
 from retrieval.hybrid_retriever import HybridRetriever
 
@@ -36,7 +36,7 @@ def find_ebnerd_testset_dir(custom_path: Optional[str] = None) -> Optional[Path]
 
 def generate_ebnerd_predictions(
     retriever_type: str = "bm25",
-    batch_size: int = 10000,
+    batch_size: int = 20000,
     testset_dir_str: Optional[str] = None,
     out_dir_str: str = "outputs/predictions",
     use_reranker: bool = False,
@@ -97,14 +97,14 @@ def generate_ebnerd_predictions(
                     impression_times=imp_times,
                     user_ids=user_ids,
                     session_ids=session_ids,
-                    chunk_size=batch_size,
+                    chunk_size=min(batch_size, 2048),
                 )
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
                 total_written += len(lines)
             elif retriever_type in ("emb", "hybrid"):
                 # Both emb and hybrid expose the same rank_inviews_batch interface.
-                # Hybrid uses GPU-batch embedding + CPU BM25 with numpy fusion.
+                # Hybrid uses GPU-batch embedding + CPU BM25 with normalized numpy fusion.
                 rank_strings = retriever.rank_inviews_batch(histories, inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)

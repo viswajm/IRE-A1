@@ -43,7 +43,7 @@ from features.article import (
     compute_category_match,
     get_user_top_categories,
 )
-from retrieval.bm25_retriever import BM25Retriever
+from retrieval.bm25_retriever import BM25Retriever, combine_hybrid_scores
 from retrieval.embedding_retriever import EmbeddingRetriever
 from retrieval.hybrid_retriever import HybridRetriever
 
@@ -76,6 +76,7 @@ def build_feature_matrix_from_data(
     stage1_scores: Optional[List[Dict[int, float]]] = None,
     nrms_scores: Optional[np.ndarray] = None,
     has_labels: bool = True,
+    stage1_is_user_cosine: bool = False,
     inview_col: str = "article_ids_inview",
     clicked_col: str = "article_ids_clicked",
     history_col: str = "article_id_fixed",
@@ -95,6 +96,7 @@ def build_feature_matrix_from_data(
         stage1_scores: Optional list of per-impression {candidate_id: score} dicts.
         nrms_scores: Optional (N_impressions,) array of score lists from NRMS.
         has_labels: Whether clicked_col exists for label extraction.
+        stage1_is_user_cosine: If True, reuse stage1_scores for user_emb_cosine (skips redundant CPU recalculation).
         inview_col: Name of inview candidates list column.
         clicked_col: Name of clicked articles list column.
         history_col: Name of historical clicked articles list column.
@@ -118,15 +120,19 @@ def build_feature_matrix_from_data(
     # Extract histories list
     histories_list = behaviors_df[history_col].to_list() if history_col in behaviors_df.columns else [[]] * n_impressions
     
-    # Compute mean-decay user vectors
-    user_vecs = compute_user_embeddings(
-        histories=histories_list,
-        embeddings=embeddings,
-        article_id_to_idx=article_id_to_idx,
-        lambda_decay=lambda_decay,
-        max_hist_len=max_hist_len,
-        global_mean=global_mean,
-    )
+    # Compute mean-decay user vectors only if needed
+    dim = embeddings.shape[1] if embeddings is not None and len(embeddings) > 0 else 0
+    if not stage1_is_user_cosine and dim > 0 and embeddings is not None:
+        user_vecs = compute_user_embeddings(
+            histories=histories_list,
+            embeddings=embeddings,
+            article_id_to_idx=article_id_to_idx,
+            lambda_decay=lambda_decay,
+            max_hist_len=max_hist_len,
+            global_mean=global_mean,
+        )
+    else:
+        user_vecs = None
     
     # 2. Precompute article lookups
     pub_lookup, cat_lookup = build_article_metadata_lookups(articles_df)
@@ -250,34 +256,8 @@ def build_feature_matrix_from_data(
             cand_offset += k
         cand_eindices = np.array([article_id_to_idx.get(aid, pad_idx) for aid in flat_cands], dtype=np.int32)
 
-    # 5. User embedding cosine similarity (Feature 2) in memory-safe chunks
-    if dim > 0 and embeddings is not None:
-        emb_table = np.vstack([embeddings, np.zeros((1, dim), dtype=np.float32)])
-        chunk_size = 4096
-        cand_offset = 0
-        for start_i in range(0, n_impressions, chunk_size):
-            end_i = min(start_i + chunk_size, n_impressions)
-            c_groups = group_sizes[start_i:end_i]
-            c_cand_count = int(c_groups.sum())
-            if c_cand_count == 0:
-                continue
-
-            c_cand_eidx = cand_eindices[cand_offset : cand_offset + c_cand_count]
-            c_cand_embs = emb_table[c_cand_eidx]
-
-            c_u_vecs = user_vecs[start_i:end_i]
-            c_u_rep = np.repeat(c_u_vecs, c_groups, axis=0)
-
-            c_cosines = np.sum(c_cand_embs * c_u_rep, axis=1)
-            c_cosines = np.clip(c_cosines, -1.0, 1.0).astype(np.float32)
-
-            features[cand_offset : cand_offset + c_cand_count, 2] = c_cosines
-            cand_offset += c_cand_count
-
-    # 6. Stage 1 retriever score (Feature 0)
-    if stage1_scores is None:
-        features[:, 0] = features[:, 2]
-    else:
+    # 5. User embedding cosine similarity (Feature 2) & Stage 1 score (Feature 0)
+    if stage1_is_user_cosine and stage1_scores is not None:
         cand_offset = 0
         for imp_idx, inview in enumerate(inview_list):
             k = len(inview) if inview else 0
@@ -286,10 +266,51 @@ def build_feature_matrix_from_data(
             imp_s1_dict = stage1_scores[imp_idx] if imp_idx < len(stage1_scores) else None
             if imp_s1_dict is not None:
                 for j, aid in enumerate(inview):
-                    features[cand_offset + j, 0] = float(imp_s1_dict.get(int(aid), 0.0))
-            else:
-                features[cand_offset : cand_offset + k, 0] = features[cand_offset : cand_offset + k, 2]
+                    val = float(imp_s1_dict.get(int(aid), 0.0))
+                    features[cand_offset + j, 0] = val
+                    features[cand_offset + j, 2] = val
             cand_offset += k
+    else:
+        # Compute Feature 2 from user vectors & candidate embeddings
+        if user_vecs is not None and dim > 0 and embeddings is not None:
+            emb_table = np.vstack([embeddings, np.zeros((1, dim), dtype=np.float32)])
+            chunk_size = 512
+            cand_offset = 0
+            for start_i in range(0, n_impressions, chunk_size):
+                end_i = min(start_i + chunk_size, n_impressions)
+                c_groups = group_sizes[start_i:end_i]
+                c_cand_count = int(c_groups.sum())
+                if c_cand_count == 0:
+                    continue
+
+                c_cand_eidx = cand_eindices[cand_offset : cand_offset + c_cand_count]
+                c_cand_embs = emb_table[c_cand_eidx]
+
+                c_u_vecs = user_vecs[start_i:end_i]
+                c_u_rep = np.repeat(c_u_vecs, c_groups, axis=0)
+
+                c_cosines = np.sum(c_cand_embs * c_u_rep, axis=1)
+                c_cosines = np.clip(c_cosines, -1.0, 1.0).astype(np.float32)
+
+                features[cand_offset : cand_offset + c_cand_count, 2] = c_cosines
+                cand_offset += c_cand_count
+
+        # 6. Stage 1 retriever score (Feature 0)
+        if stage1_scores is None:
+            features[:, 0] = features[:, 2]
+        else:
+            cand_offset = 0
+            for imp_idx, inview in enumerate(inview_list):
+                k = len(inview) if inview else 0
+                if k == 0:
+                    continue
+                imp_s1_dict = stage1_scores[imp_idx] if imp_idx < len(stage1_scores) else None
+                if imp_s1_dict is not None:
+                    for j, aid in enumerate(inview):
+                        features[cand_offset + j, 0] = float(imp_s1_dict.get(int(aid), 0.0))
+                else:
+                    features[cand_offset : cand_offset + k, 0] = features[cand_offset : cand_offset + k, 2]
+                cand_offset += k
 
     # 7. Labels
     if has_labels and clicked_list:
@@ -417,14 +438,14 @@ def build_feature_matrix(
 
         if retriever_type == "emb":
             print(f"[{dataset.upper()}] GPU batch scoring Stage 1 candidates...")
-            retriever = EmbeddingRetriever(config_path)
-            stage1_scores_list = retriever.score_inviews_batch(history_list, inview_list, chunk_size=2048)
+            retriever_emb = EmbeddingRetriever(config_path)
+            stage1_scores_list = retriever_emb.score_inviews_batch(history_list, inview_list, chunk_size=2048)
         elif retriever_type == "hybrid":
             print(f"[{dataset.upper()}] Vectorized hybrid batch scoring Stage 1 candidates...")
-            retriever = HybridRetriever(config_path)
-            stage1_scores_list = retriever.score_inviews_batch(history_list, inview_list, chunk_size=2048)
+            retriever_hyb = HybridRetriever(config_path)
+            stage1_scores_list = retriever_hyb.score_inviews_batch(history_list, inview_list, chunk_size=2048)
         else:
-            retriever = BM25Retriever(config_path)
+            retriever_bm25 = BM25Retriever(config_path)
             stage1_scores_list = []
             for inview, history in tqdm(zip(inview_list, history_list), total=len(inview_list), desc="Stage 1 Scores"):
                 if not inview:
@@ -432,8 +453,8 @@ def build_feature_matrix(
                     continue
                 history_clean = [int(aid) for aid in history if aid is not None]
                 inview_clean = [int(aid) for aid in inview if aid is not None]
-                query = retriever.build_query_from_history(history_clean)
-                scores = retriever.score_inview(query, inview_clean)
+                query = retriever_bm25.build_query_from_history(history_clean)
+                scores = retriever_bm25.score_inview(query, inview_clean)
                 stage1_scores_list.append(scores)
 
     start_time = time.time()
@@ -449,6 +470,7 @@ def build_feature_matrix(
         stage1_scores=stage1_scores_list,
         nrms_scores=nrms_scores_array,
         has_labels=has_labels,
+        stage1_is_user_cosine=(retriever_type == "emb"),
     )
     elapsed = time.time() - start_time
     print(f"Built feature matrix: X={features.shape}, y={labels.shape}, groups={len(group_sizes)} in {elapsed:.2f}s")

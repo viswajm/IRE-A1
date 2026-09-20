@@ -11,7 +11,6 @@ from datetime import datetime
 import numpy as np
 import polars as pl
 import yaml
-import tensorflow as tf
 
 # Ensure project root and src/ are in sys.path
 root_dir = Path(__file__).resolve().parent.parent
@@ -35,7 +34,7 @@ from features.article import (
 )
 from features.build import get_feature_names
 from reranker.model import ReRanker
-from retrieval.bm25_retriever import BM25Retriever
+from retrieval.bm25_retriever import BM25Retriever, combine_hybrid_scores
 from retrieval.embedding_retriever import EmbeddingRetriever
 from retrieval.hybrid_retriever import HybridRetriever
 
@@ -379,6 +378,7 @@ class TwoStagePipeline:
                 global_mean=self.global_mean,
                 stage1_scores=s1_scores_list,
                 has_labels=False,
+                stage1_is_user_cosine=(self.retriever_type == "emb"),
             )
             
             # Predict
