@@ -47,6 +47,7 @@ from features.article import (
 )
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
 
 
 def get_feature_names(use_attention: bool = False) -> List[str]:
@@ -413,40 +414,28 @@ def build_feature_matrix(
     stage1_scores_list = None
     if retriever_type in ["bm25", "emb", "hybrid"]:
         print(f"[{dataset.upper()}] Computing Stage 1 scores using {retriever_type} retriever...")
-        if retriever_type == "bm25":
-            retriever_bm25 = BM25Retriever(config_path)
-            retriever_emb = None
-        elif retriever_type == "emb":
-            retriever_emb = EmbeddingRetriever(config_path)
-            retriever_bm25 = None
-        elif retriever_type == "hybrid":
-            retriever_emb = EmbeddingRetriever(config_path)
-            retriever_bm25 = BM25Retriever(config_path)
-            
-        stage1_scores_list = []
         inview_list = behaviors_df["article_ids_inview"].to_list()
         history_list = behaviors_df["article_id_fixed"].to_list() if "article_id_fixed" in behaviors_df.columns else [[]] * len(behaviors_df)
-        
+
         if retriever_type == "emb":
             print(f"[{dataset.upper()}] GPU batch scoring Stage 1 candidates...")
-            stage1_scores_list = retriever_emb.score_inviews_batch(history_list, inview_list, chunk_size=2048)
+            retriever = EmbeddingRetriever(config_path)
+            stage1_scores_list = retriever.score_inviews_batch(history_list, inview_list, chunk_size=2048)
+        elif retriever_type == "hybrid":
+            print(f"[{dataset.upper()}] Vectorized hybrid batch scoring Stage 1 candidates...")
+            retriever = HybridRetriever(config_path)
+            stage1_scores_list = retriever.score_inviews_batch(history_list, inview_list, chunk_size=2048)
         else:
+            retriever = BM25Retriever(config_path)
+            stage1_scores_list = []
             for inview, history in tqdm(zip(inview_list, history_list), total=len(inview_list), desc="Stage 1 Scores"):
                 if not inview:
                     stage1_scores_list.append({})
                     continue
                 history_clean = [int(aid) for aid in history if aid is not None]
                 inview_clean = [int(aid) for aid in inview if aid is not None]
-                
-                if retriever_type == "bm25":
-                    query = retriever_bm25.build_query_from_history(history_clean)
-                    scores = retriever_bm25.score_inview(query, inview_clean)
-                elif retriever_type == "hybrid":
-                    query = retriever_bm25.build_query_from_history(history_clean)
-                    s1_bm25 = retriever_bm25.score_inview(query, inview_clean)
-                    u_vec = retriever_emb.build_user_vector(history_clean)
-                    s1_emb = retriever_emb.score_inview(u_vec, inview_clean)
-                    scores = {aid: 0.5 * s1_bm25.get(aid, 0.0) + 0.5 * s1_emb.get(aid, 0.0) for aid in inview_clean}
+                query = retriever.build_query_from_history(history_clean)
+                scores = retriever.score_inview(query, inview_clean)
                 stage1_scores_list.append(scores)
 
     start_time = time.time()

@@ -104,3 +104,11 @@ def test_mind_submission_zip_structure():
             content = zf.read("prediction.txt").decode("utf-8").strip().splitlines()
             assert len(content) == 1
             assert content[0] == "24481 [4,1,3,2]"
+
+def test_submission_scripts_import():
+    """Verify that both submission formatters can be imported cleanly."""
+    import submission.format_ebnerd as fe
+    import submission.format_mind as fm
+    assert hasattr(fe, "generate_ebnerd_predictions")
+    assert hasattr(fm, "generate_mind_predictions")
+

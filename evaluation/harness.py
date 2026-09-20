@@ -28,7 +28,9 @@ from ebrec.evaluation import (
 )
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
 from evaluation.slicing import DatasetSlicer
+
 from evaluation.bootstrap import compute_bootstrap_ci, filter_valid_samples
 
 def evaluate_retriever_pipeline(
@@ -62,6 +64,8 @@ def evaluate_retriever_pipeline(
         retriever = BM25Retriever(config_path)
     elif retriever_type == "emb":
         retriever = EmbeddingRetriever(config_path)
+    elif retriever_type == "hybrid":
+        retriever = HybridRetriever(config_path)
     else:
         raise ValueError(f"Unknown retriever: {retriever_type}")
 
@@ -136,6 +140,8 @@ def evaluate_retriever_pipeline(
         elif retriever_type == "bm25":
             query = retriever.build_query_from_history(history)
             scores_dict = retriever.score_inview(query, inview_ids)
+        elif retriever_type == "hybrid":
+            scores_dict = retriever.score_inview(history, inview_ids)
         else:
             user_vec = retriever.build_user_vector(history)
             scores_dict = retriever.score_inview(user_vec, inview_ids)

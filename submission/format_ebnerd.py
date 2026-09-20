@@ -21,6 +21,8 @@ from ebrec.utils._python import rank_predictions_by_score
 from ebrec.utils._behaviors import ebnerd_from_path
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
+
 
 def find_ebnerd_testset_dir(custom_path: Optional[str] = None) -> Optional[Path]:
     if custom_path and Path(custom_path).exists():
@@ -67,6 +69,8 @@ def generate_ebnerd_predictions(
         pipeline = TwoStagePipeline("config/ebnerd.yaml", retriever_type=retriever_type, model_path=reranker_model)
     elif retriever_type == "bm25":
         retriever = BM25Retriever("config/ebnerd.yaml")
+    elif retriever_type == "hybrid":
+        retriever = HybridRetriever("config/ebnerd.yaml")
     else:
         retriever = EmbeddingRetriever("config/ebnerd.yaml")
 
@@ -102,7 +106,9 @@ def generate_ebnerd_predictions(
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
                 total_written += len(lines)
-            elif retriever_type == "emb":
+            elif retriever_type in ("emb", "hybrid"):
+                # Both emb and hybrid expose the same rank_inviews_batch interface.
+                # Hybrid uses GPU-batch embedding + CPU BM25 with numpy fusion.
                 rank_strings = retriever.rank_inviews_batch(histories, inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
@@ -124,6 +130,7 @@ def generate_ebnerd_predictions(
 
             if total_written % 100000 == 0 or total_written >= total_impressions:
                 print(f"Generated {total_written:,} / {total_impressions:,} predictions...", end="\r", flush=True)
+
 
     print(f"\nGenerated {total_written:,} predictions. Writing zip archive...")
     # Codabench submission requirement: A zip file containing only a single root 'predictions.txt'

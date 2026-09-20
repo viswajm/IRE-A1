@@ -20,6 +20,8 @@ from tqdm import tqdm
 from ebrec.utils._python import rank_predictions_by_score
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
+
 
 def parse_mind_nid(nid: str) -> int:
     if nid.startswith("N"):
@@ -56,8 +58,12 @@ def generate_mind_predictions(
         pipeline = TwoStagePipeline("config/mind.yaml", retriever_type=retriever_type, model_path=reranker_model)
     elif retriever_type == "bm25":
         retriever = BM25Retriever("config/mind.yaml")
+    elif retriever_type == "hybrid":
+        # Vectorized hybrid: GPU-batch embeddings + CPU BM25, numpy fusion
+        retriever = HybridRetriever("config/mind.yaml")
     else:
         retriever = EmbeddingRetriever("config/mind.yaml")
+
 
     # If parquet exists, scan with lazy batches; otherwise read TSV batched
     if parquet_path.exists():
@@ -107,7 +113,9 @@ def generate_mind_predictions(
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
                 total_written += len(lines)
-            elif retriever_type == "emb":
+            elif retriever_type in ("emb", "hybrid"):
+                # Both emb and hybrid expose the same rank_inviews_batch interface.
+                # Hybrid uses GPU-batch embedding + CPU BM25 with numpy fusion.
                 rank_strings = retriever.rank_inviews_batch(parsed_histories, parsed_inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
@@ -129,6 +137,7 @@ def generate_mind_predictions(
 
             if total_written % 100000 == 0:
                 print(f"Generated {total_written:,} predictions...", end="\r", flush=True)
+
 
     print(f"\nGenerated {total_written:,} predictions. Writing zip archive...")
     with zipfile.ZipFile(zip_pred_file, "w", zipfile.ZIP_DEFLATED) as zf:

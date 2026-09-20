@@ -39,6 +39,8 @@ from features.build import get_feature_names
 from reranker.model import ReRanker
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
+
 
 
 class TwoStagePipeline:
@@ -66,9 +68,7 @@ class TwoStagePipeline:
         elif retriever_type == "emb":
             self.retriever = EmbeddingRetriever(config_path)
         elif retriever_type == "hybrid":
-            self.retriever_emb = EmbeddingRetriever(config_path)
-            self.retriever_bm25 = BM25Retriever(config_path)
-            self.retriever = self.retriever_emb
+            self.retriever = HybridRetriever(config_path)
         else:
             raise ValueError(f"Unknown retriever type: {retriever_type}")
 
@@ -191,12 +191,7 @@ class TwoStagePipeline:
             query = self.retriever.build_query_from_history(history_clean)
             s1_scores = self.retriever.score_inview(query, inview_ids)
         elif self.retriever_type == "hybrid":
-            query = self.retriever_bm25.build_query_from_history(history_clean)
-            s1_bm25 = self.retriever_bm25.score_inview(query, inview_ids)
-            u_vec = self.retriever_emb.build_user_vector(history_clean)
-            s1_emb = self.retriever_emb.score_inview(u_vec, inview_ids)
-            # Normalize and average
-            s1_scores = {aid: 0.5 * s1_bm25.get(aid, 0.0) + 0.5 * s1_emb.get(aid, 0.0) for aid in inview_ids}
+            s1_scores = self.retriever.score_inview(history_clean, inview_ids)
         else:
             u_vec = self.retriever.build_user_vector(history_clean)
             s1_scores = self.retriever.score_inview(u_vec, inview_ids)
@@ -219,11 +214,6 @@ class TwoStagePipeline:
         )
 
         dim = self.embeddings.shape[1] if self.embeddings is not None and len(self.embeddings) > 0 else 0
-        cand_embs = np.zeros((k, dim), dtype=np.float32)
-        for j, aid in enumerate(inview_ids):
-            e_idx = self.article_id_to_idx.get(int(aid))
-            if e_idx is not None:
-                cand_embs[j] = self.embeddings[e_idx]
         if use_direct:
             cand_eidx = self.eidx_by_aid[inview_arr]
             cand_embs = self.emb_table[cand_eidx]
@@ -266,15 +256,6 @@ class TwoStagePipeline:
         c_count = float(len(history_clean))
         s_count = float(session_click_count)
 
-        for j, aid in enumerate(inview_ids):
-            aid_int = int(aid)
-            feats[j, 0] = float(s1_scores.get(aid_int, 0.0))
-            feats[j, 1] = c_count
-            feats[j, 2] = cosines[j]
-            feats[j, 3] = self.popularity_lookup.get(aid_int, 0.0)
-            feats[j, 4] = compute_freshness_hours(aid_int, impression_time, self.pub_lookup)
-            feats[j, 5] = compute_category_match(aid_int, top_cats, self.cat_lookup)
-            feats[j, 6] = s_count
         # Feature 1: click_count
         feats[:, 1] = c_count
         # Feature 2: user_emb_cosine
@@ -355,7 +336,9 @@ class TwoStagePipeline:
                 continue
                 
             # Stage 1 candidate scoring
-            if self.retriever_type == "emb":
+            if self.retriever_type in ("emb", "hybrid"):
+                # Both EmbeddingRetriever and HybridRetriever expose score_inviews_batch.
+                # HybridRetriever dispatches GPU-batch embedding + CPU BM25 fusion internally.
                 s1_scores_list = self.retriever.score_inviews_batch(c_hist, c_inv, chunk_size=2048)
             elif self.retriever_type == "bm25":
                 s1_scores_list = []
