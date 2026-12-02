@@ -15,16 +15,32 @@ class DownloadProgressBar(tqdm.tqdm):
 def download_file(url: str, dest_path: Path):
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if dest_path.exists() and dest_path.stat().st_size > 0:
-        print(f"Archive already exists: {dest_path}")
-        return
+        if dest_path.suffix == ".zip":
+            if zipfile.is_zipfile(dest_path):
+                print(f"Archive already exists and is valid: {dest_path}")
+                return
+            else:
+                print(f"Existing file {dest_path} is corrupt/incomplete. Re-downloading...")
+                dest_path.unlink(missing_ok=True)
+        else:
+            print(f"File already exists: {dest_path}")
+            return
+
+    tmp_path = dest_path.with_suffix(dest_path.suffix + ".tmp")
+    tmp_path.unlink(missing_ok=True)
 
     print(f"Downloading {url} to {dest_path}...")
     with DownloadProgressBar(unit="B", unit_scale=True, miniters=1, desc=dest_path.name) as t:
-        urllib.request.urlretrieve(url, filename=dest_path, reporthook=t.update_to)
+        urllib.request.urlretrieve(url, filename=tmp_path, reporthook=t.update_to)
+
+    tmp_path.replace(dest_path)
+
 
 def extract_archive(zip_path: Path, extract_to: Path):
     extract_to.mkdir(parents=True, exist_ok=True)
     print(f"Extracting {zip_path} -> {extract_to}...")
+    if not zipfile.is_zipfile(zip_path):
+        raise zipfile.BadZipFile(f"File {zip_path} is not a valid zip file or is incomplete.")
     with zipfile.ZipFile(zip_path, "r") as zip_ref:
         zip_ref.extractall(extract_to)
     print(f"Extracted to {extract_to}")
@@ -95,14 +111,13 @@ def download_mind_large_test(raw_dir: Path = Path("data/raw/mind")):
     zip_file = raw_dir / "MINDlarge_test.zip"
     large_test_dir = raw_dir / "large_test"
     if not (large_test_dir / "behaviors.tsv").exists():
-        if not zip_file.exists() or zip_file.stat().st_size == 0:
-            print("Downloading MINDlarge_test.zip from HuggingFace (yjw1029/MIND)...")
-            downloaded = hf_hub_download(
-                repo_id="yjw1029/MIND",
-                filename="MINDlarge_test.zip",
-                repo_type="dataset"
-            )
-            shutil.copyfile(downloaded, zip_file)
+        print("Downloading MINDlarge_test.zip from HuggingFace (yjw1029/MIND)...")
+        downloaded = hf_hub_download(
+            repo_id="yjw1029/MIND",
+            filename="MINDlarge_test.zip",
+            repo_type="dataset"
+        )
+        shutil.copyfile(downloaded, zip_file)
         extract_archive(zip_file, large_test_dir)
         # If extracted inside nested subfolder (e.g. large_test/MINDlarge_test), hoist files
         nested_dir = large_test_dir / "MINDlarge_test"

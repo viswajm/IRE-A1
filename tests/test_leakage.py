@@ -66,3 +66,25 @@ def test_behavior_labels_consistency():
         inview_lens = behaviors["article_ids_inview"].list.len().to_numpy()
         label_lens = behaviors["labels"].list.len().to_numpy()
         assert np.array_equal(inview_lens, label_lens), f"{dataset_path} has mismatched inview and label lengths"
+
+def test_feature_popularity_from_train_only():
+    """Verify that popularity feature relies entirely on train clicks."""
+    for dataset in ["mind", "ebnerd/small"]:
+        slices = pl.read_parquet(f"data/processed/{dataset}/slices.parquet")
+        train = pl.read_parquet(f"data/processed/{dataset}/train_behaviors.parquet")
+        train_clicked = set(train["article_ids_clicked"].explode().drop_nulls().to_list())
+        slice_articles = set(slices.filter(pl.col("train_click_count") > 0)["article_id"].to_list())
+        assert slice_articles.issubset(train_clicked), f"{dataset}: Articles with >0 popularity feature were not clicked in train set."
+
+def test_no_val_articles_in_train_features():
+    """Verify that train features don't leak test/val only articles."""
+    for dataset in ["mind", "ebnerd/small"]:
+        train_features_path = Path(f"data/processed/{dataset}/train_features.parquet")
+        if not train_features_path.exists():
+            continue
+        train_features = pl.read_parquet(train_features_path)
+        train = pl.read_parquet(f"data/processed/{dataset}/train_behaviors.parquet")
+        
+        train_inviews = set(train["article_ids_inview"].explode().drop_nulls().to_list())
+        feature_candidates = set(train_features["candidate_article_id"].to_list())
+        assert feature_candidates.issubset(train_inviews), f"{dataset}: Train feature matrix contains candidates never shown in train inviews."

@@ -41,3 +41,27 @@ def test_embedding_retriever_norm_guard():
     scores = retriever.score_inview(user_vec, inview)
     assert len(scores) == 5
     assert all(np.isfinite(v) for v in scores.values())
+
+def test_hybrid_retriever_sanity():
+    from retrieval.hybrid_retriever import HybridRetriever
+    retriever = HybridRetriever("config/mind.yaml", alpha=0.5)
+
+    sample_aids = list(retriever.emb.article_ids[:3])
+    inview = list(retriever.emb.article_ids[:5])
+
+    # 1. Single-impression scoring
+    scores = retriever.score_inview(sample_aids, inview)
+    assert len(scores) == 5
+    assert all(np.isfinite(v) for v in scores.values())
+
+    # 2. Batch score dicts
+    batch_scores = retriever.score_inviews_batch([sample_aids], [inview])
+    assert len(batch_scores) == 1
+    assert len(batch_scores[0]) == 5
+    assert all(np.isfinite(v) for v in batch_scores[0].values())
+
+    # 3. Batch rank strings
+    rank_strings = retriever.rank_inviews_batch([sample_aids], [inview])
+    assert len(rank_strings) == 1
+    assert rank_strings[0].startswith("[") and rank_strings[0].endswith("]")
+

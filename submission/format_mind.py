@@ -1,20 +1,24 @@
 import argparse
-import os
 import sys
 import zipfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
-# Ensure project root is in sys.path when script is executed directly
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
 
-import numpy as np
 import polars as pl
-from tqdm import tqdm
 
 from ebrec.utils._python import rank_predictions_by_score
-from retrieval.bm25_retriever import BM25Retriever
+from retrieval.bm25_retriever import BM25Retriever, combine_hybrid_scores
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
+
 
 def parse_mind_nid(nid: str) -> int:
     if nid.startswith("N"):
@@ -25,30 +29,51 @@ def generate_mind_predictions(
     retriever_type: str = "bm25",
     batch_size: int = 10000,
     out_dir_str: str = "outputs/predictions",
+    use_reranker: bool = False,
+    reranker_model: Optional[str] = None,
 ):
-    parquet_path = Path("data/raw/mind/large_test/behaviors.parquet")
-    tsv_path = Path("data/raw/mind/large_test/behaviors.tsv")
-
-    if not parquet_path.exists() and not tsv_path.exists():
-        print("[WARNING] MIND large test behaviors file not found.")
-        print("Please download and unzip MINDlarge_test.zip to generate leaderboard predictions.")
-        return
-
     out_dir = Path(out_dir_str)
     out_dir.mkdir(parents=True, exist_ok=True)
-    raw_pred_txt = out_dir / "predictions.txt"
-    zip_pred_file = out_dir / f"predictions_mind_{retriever_type}.zip"
+    raw_pred_txt = out_dir / "prediction.txt"
+    suffix = f"_{retriever_type}_reranked" if use_reranker else f"_{retriever_type}"
+    zip_pred_file = out_dir / f"predictions_mind{suffix}.zip"
 
-    print(f"\n=== Generating MIND Codabench Predictions ({retriever_type.upper()}) ===")
-    if retriever_type == "bm25":
+    # Prioritize large test set; fall back to small dev
+    large_test_dir = Path("data/raw/mind/large_test")
+    small_dev_dir = Path("data/raw/mind/small_dev")
+    if (large_test_dir / "behaviors.parquet").exists() or (large_test_dir / "behaviors.tsv").exists():
+        test_dir = large_test_dir
+    else:
+        test_dir = small_dev_dir
+
+    tsv_path = test_dir / "behaviors.tsv"
+    parquet_path = test_dir / "behaviors.parquet"
+
+    if not tsv_path.exists() and not parquet_path.exists():
+        print(f"[WARNING] Neither behaviors.parquet nor behaviors.tsv found in {test_dir}.")
+        print("Run `python pipeline/download.py` or `python pipeline/convert_large_test.py` first.")
+        return
+
+    print(f"\n=== Generating MIND Codabench Predictions ({retriever_type.upper()}{' + RERANKER' if use_reranker else ''}) ===")
+    
+    pipeline = None
+    retriever = None
+    if use_reranker:
+        from reranker.pipeline import TwoStagePipeline
+        pipeline = TwoStagePipeline("config/mind.yaml", retriever_type=retriever_type, model_path=reranker_model)
+    elif retriever_type == "bm25":
         retriever = BM25Retriever("config/mind.yaml")
+    elif retriever_type == "hybrid":
+        # Vectorized hybrid: GPU-batch embeddings + CPU BM25, numpy fusion
+        retriever = HybridRetriever("config/mind.yaml")
     else:
         retriever = EmbeddingRetriever("config/mind.yaml")
 
+
     # If parquet exists, scan with lazy batches; otherwise read TSV batched
     if parquet_path.exists():
-        scanner = pl.scan_parquet(parquet_path)
-        batch_iter = scanner.collect_in_batches(batch_size)
+        df = pl.read_parquet(parquet_path)
+        batch_iter = df.iter_slices(n_rows=batch_size)
     else:
         reader = pl.read_csv_batched(
             str(tsv_path),
@@ -69,6 +94,7 @@ def generate_mind_predictions(
     with open(raw_pred_txt, "w") as f:
         for batch_df in batch_iter:
             imp_ids = batch_df["impression_id"].to_list()
+            user_ids = batch_df["user_id"].to_list()
             histories = batch_df["history"].fill_null("").to_list()
             imprssns = batch_df["impressions"].fill_null("").to_list()
 
@@ -81,7 +107,20 @@ def generate_mind_predictions(
                 for imp_str in imprssns
             ]
 
-            if retriever_type == "emb":
+            if use_reranker and pipeline is not None:
+                # Use batch prediction directly (sequential loop removed)
+                rank_strings = pipeline.rank_impressions_batch(
+                    histories=parsed_histories,
+                    inviews=parsed_inviews,
+                    user_ids=user_ids,
+                    chunk_size=min(batch_size, 4096),
+                )
+                lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
+                f.writelines(lines)
+                total_written += len(lines)
+            elif retriever_type in ("emb", "hybrid"):
+                # Both emb and hybrid expose the same rank_inviews_batch interface.
+                # Hybrid uses GPU-batch embedding + CPU BM25 with normalized numpy fusion.
                 rank_strings = retriever.rank_inviews_batch(parsed_histories, parsed_inviews, max_hist_len=30)
                 lines = [f"{imp_id} {r}\n" for imp_id, r in zip(imp_ids, rank_strings)]
                 f.writelines(lines)
@@ -104,6 +143,7 @@ def generate_mind_predictions(
             if total_written % 100000 == 0:
                 print(f"Generated {total_written:,} predictions...", end="\r", flush=True)
 
+
     print(f"\nGenerated {total_written:,} predictions. Writing zip archive...")
     with zipfile.ZipFile(zip_pred_file, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(raw_pred_txt, arcname="prediction.txt")
@@ -111,6 +151,7 @@ def generate_mind_predictions(
     with zipfile.ZipFile(zip_pred_file, "r") as zf:
         names = zf.namelist()
         assert names == ["prediction.txt"], f"Invalid zip contents: {names}"
+        assert not any("__MACOSX" in n for n in names), f"Disallowed __MACOSX file found in archive: {names}"
 
     print(f"✓ MIND submission package ready: {zip_pred_file}")
     print(f"  Archive contains: {names}")
@@ -118,7 +159,9 @@ def generate_mind_predictions(
 
 def main():
     parser = argparse.ArgumentParser(description="Generate Codabench submission zip for MIND")
-    parser.add_argument("--retriever", choices=["bm25", "emb"], default="bm25")
+    parser.add_argument("--retriever", choices=["bm25", "emb", "hybrid"], default="bm25")
+    parser.add_argument("--reranker", action="store_true", help="Use TwoStagePipeline with LightGBM reranker")
+    parser.add_argument("--reranker_model", type=str, default=None, help="Path to trained reranker model")
     parser.add_argument("--batch_size", type=int, default=20000)
     parser.add_argument("--out_dir", type=str, default="outputs/predictions")
     args = parser.parse_args()
@@ -126,6 +169,8 @@ def main():
         retriever_type=args.retriever,
         batch_size=args.batch_size,
         out_dir_str=args.out_dir,
+        use_reranker=args.reranker,
+        reranker_model=args.reranker_model,
     )
 
 if __name__ == "__main__":

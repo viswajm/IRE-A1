@@ -111,7 +111,7 @@ class NRMSDocVec:
 
         # DENSE LAYERS (FINE-TUNED):
         sequences_input_title = tf.keras.Input(
-            shape=(DOCUMENT_VECTOR_DIM), dtype="float32"
+            shape=(DOCUMENT_VECTOR_DIM,), dtype="float32"
         )
         x = sequences_input_title
         # Create configurable Dense layers:

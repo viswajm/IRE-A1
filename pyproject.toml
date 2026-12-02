@@ -25,3 +25,9 @@ dependencies = [
 # pip install -e .'[notebooks]'
 notebooks = ["transformers", "jupyter"]
 tests = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = [
+    ".",
+    "src",
+]

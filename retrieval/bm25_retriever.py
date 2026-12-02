@@ -12,6 +12,37 @@ import bm25s
 # Token pattern matching bm25s default tokenization at index-build time
 _BM25_TOKEN_PATTERN = re.compile(r"(?u)\b\w\w+\b")
 
+def combine_hybrid_scores(
+    bm25_dict: Dict[int, float],
+    emb_dict: Dict[int, float],
+    inview_ids: List[int],
+    alpha: float = 0.5,
+) -> Dict[int, float]:
+    """Combine BM25 lexical scores and Embedding cosine scores with per-impression min-max scaling.
+    
+    Ensures that BM25 scores (typically 0..25) and cosine similarities (-1..1) are normalized
+    to [0, 1] relative to the candidate set before computing the convex combination.
+    """
+    if not inview_ids:
+        return {}
+
+    b_vals = [bm25_dict.get(int(aid), 0.0) for aid in inview_ids]
+    min_b, max_b = min(b_vals), max(b_vals)
+    rng_b = max_b - min_b
+
+    e_vals = [emb_dict.get(int(aid), 0.0) for aid in inview_ids]
+    min_e, max_e = min(e_vals), max(e_vals)
+    rng_e = max_e - min_e
+
+    hybrid_scores = {}
+    for aid in inview_ids:
+        aid_int = int(aid)
+        b_norm = (bm25_dict.get(aid_int, 0.0) - min_b) / rng_b if rng_b > 1e-7 else 0.0
+        e_norm = (emb_dict.get(aid_int, 0.0) - min_e) / rng_e if rng_e > 1e-7 else 0.5
+        hybrid_scores[aid_int] = alpha * b_norm + (1.0 - alpha) * e_norm
+
+    return hybrid_scores
+
 class BM25Retriever:
     def __init__(self, config_path: str):
         with open(config_path) as f:
@@ -36,6 +67,13 @@ class BM25Retriever:
             articles_df["article_id"].to_list(),
             articles_df["title"].fill_null("").to_list()
         ))
+
+        # Pre-build vectorized doc-index lookup array for score_inviews_batch.
+        # Maps article_id → corpus doc index; -1 for unknown articles.
+        self._max_aid = max(self.article_id_to_idx.keys(), default=0)
+        self._aid_to_docidx = np.full(self._max_aid + 1, -1, dtype=np.int32)
+        for aid, didx in self.article_id_to_idx.items():
+            self._aid_to_docidx[aid] = didx
 
     def build_query_from_history(self, history_ids: Optional[List[int]], max_items: int = 5) -> str:
         if not history_ids:
@@ -90,6 +128,65 @@ class BM25Retriever:
                 scores_out[aid_int] = float(all_scores[doc_idx])
 
         return scores_out
+
+    def score_inviews_batch(
+        self,
+        histories: List[Optional[List[int]]],
+        inviews: List[List[int]],
+        **kwargs,
+    ) -> List[Dict[int, float]]:
+        """Batch BM25 scoring for a list of impressions.
+
+        BM25 has no GPU backend, so we still loop per impression; however,
+        the article-id → doc-index lookup is vectorized with numpy fancy
+        indexing (no inner Python loop over aids).  The lookup array is
+        built once at __init__ time (self._aid_to_docidx).
+
+        Args:
+            histories: Per-impression click histories (article IDs).
+            inviews:   Per-impression inview article ID lists.
+
+        Returns:
+            List of dicts mapping article_id → BM25 score, one per impression.
+        """
+        results: List[Dict[int, float]] = []
+
+        for hist, inv in zip(histories, inviews):
+            if not inv:
+                results.append({})
+                continue
+
+            query = self.build_query_from_history(hist)
+            if not query.strip():
+                results.append({int(aid): 0.0 for aid in inv})
+                continue
+
+            words = [w for w in _BM25_TOKEN_PATTERN.findall(query.lower()) if w in self.index.vocab_dict]
+            if not words:
+                results.append({int(aid): 0.0 for aid in inv})
+                continue
+
+            try:
+                corpus_scores = self.index.get_scores(words)  # shape: (num_docs,)
+            except Exception:
+                results.append({int(aid): 0.0 for aid in inv})
+                continue
+
+            # Vectorized lookup via pre-built aid_to_docidx array
+            inv_arr = np.array([int(aid) for aid in inv], dtype=np.int64)
+            clipped = np.where(inv_arr <= self._max_aid, inv_arr, -1).astype(np.int64)
+            doc_indices = np.where(
+                clipped >= 0,
+                self._aid_to_docidx[np.maximum(clipped, 0)],
+                np.int32(-1)
+            )
+
+            # Gather BM25 scores; OOV articles (doc_idx == -1) get 0.0
+            scores_vec = np.where(doc_indices >= 0, corpus_scores[doc_indices], 0.0)
+            results.append({int(aid): float(s) for aid, s in zip(inv_arr, scores_vec)})
+
+        return results
+
 
 
 def evaluate_bm25_recall(config_path: str, max_impressions: Optional[int] = 5000):

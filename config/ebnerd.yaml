@@ -41,3 +41,17 @@ evaluation:
   slice_warm_threshold: 10
   slice_head_quantile: 0.80
   slice_tail_quantile: 0.20
+
+reranker:
+  retriever: emb          # bm25, emb, hybrid
+  top_k: 200
+  use_attention: true
+  attention_heads: 16
+  attention_layers: 2
+  lgbm_n_estimators: 300
+  lgbm_learning_rate: 0.05
+  lgbm_num_leaves: 63
+  lgbm_device: gpu            # 'gpu' or 'cpu'
+  lgbm_device: cpu            # 'gpu' (requires OpenCL/CUDA lightgbm build) or 'cpu'
+  gpu_batch_size: 2048         # batch size for vectorized feature matrix construction
+  model_dir: data/models

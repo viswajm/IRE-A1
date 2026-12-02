@@ -1,16 +1,23 @@
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
-from typing import List, Dict, Tuple, Optional, Any
+from typing import List, Dict, Tuple, Optional
 import numpy as np
 import polars as pl
 import yaml
 import faiss
 import torch
 
-from ebrec.utils._decay import exponential_decay_weights
-from ebrec.utils._python import rank_predictions_by_score
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
+
 
 class EmbeddingRetriever:
     def __init__(self, config_path: str, device: Optional[str] = None):
@@ -267,6 +274,7 @@ class EmbeddingRetriever:
 
             scores = (inview_embs * user_vecs_expanded).sum(dim=-1)
             scores = torch.nan_to_num(scores, nan=0.0).cpu().numpy()
+            scores[np.array(flat_inview_idx) == self.unknown_idx] = 0.0
 
         ranked_strings = []
         for i in range(batch_size):
@@ -300,6 +308,77 @@ class EmbeddingRetriever:
             all_ranked.extend(self._rank_inviews_subchunk(h_chunk, inv_chunk, max_hist_len=max_hist_len))
         return all_ranked
 
+    def _score_inviews_subchunk(
+        self,
+        histories: List[Optional[List[int]]],
+        inviews: List[List[int]],
+        max_hist_len: int = 30
+    ) -> List[Dict[int, float]]:
+        """Compute inview candidate dot-product scores on GPU."""
+        batch_size = len(inviews)
+        if batch_size == 0:
+            return []
+
+        user_vecs = self._build_user_vectors_subchunk(histories, max_hist_len=max_hist_len)
+
+        flat_inview_idx = []
+        row_splits = [0]
+        for inv in inviews:
+            for aid in inv:
+                flat_inview_idx.append(self.article_id_to_idx.get(int(aid), self.unknown_idx))
+            row_splits.append(len(flat_inview_idx))
+
+        total_inviews = len(flat_inview_idx)
+        if total_inviews == 0:
+            return [{}] * batch_size
+
+        with torch.no_grad():
+            flat_inview_idx_t = torch.tensor(flat_inview_idx, dtype=torch.long, device=self.device)
+            inview_embs = self.emb_table[flat_inview_idx_t]
+
+            counts = [len(inv) for inv in inviews]
+            repeat_indices = torch.repeat_interleave(
+                torch.arange(batch_size, device=self.device),
+                torch.tensor(counts, device=self.device)
+            )
+            user_vecs_expanded = user_vecs[repeat_indices]
+
+            scores = (inview_embs * user_vecs_expanded).sum(dim=-1)
+            scores = torch.nan_to_num(scores, nan=0.0).cpu().numpy()
+            scores[np.array(flat_inview_idx) == self.unknown_idx] = 0.0
+
+        scores_out = []
+        for i in range(batch_size):
+            s = row_splits[i]
+            e = row_splits[i + 1]
+            inv = inviews[i]
+            if s == e or not inv:
+                scores_out.append({})
+            else:
+                sc = scores[s:e]
+                scores_out.append({int(aid): float(sc[j]) for j, aid in enumerate(inv)})
+
+        return scores_out
+
+    def score_inviews_batch(
+        self,
+        histories: List[Optional[List[int]]],
+        inviews: List[List[int]],
+        max_hist_len: int = 30,
+        chunk_size: int = 2048
+    ) -> List[Dict[int, float]]:
+        """Batch compute user vectors and score inviews on GPU in memory-safe chunks."""
+        total = len(inviews)
+        if total == 0:
+            return []
+
+        all_scores = []
+        for i in range(0, total, chunk_size):
+            h_chunk = histories[i : i + chunk_size]
+            inv_chunk = inviews[i : i + chunk_size]
+            all_scores.extend(self._score_inviews_subchunk(h_chunk, inv_chunk, max_hist_len=max_hist_len))
+        return all_scores
+
 def evaluate_embedding_recall(config_path: str, max_impressions: Optional[int] = 5000, batch_size: int = 2000):
     with open(config_path) as f:
         config = yaml.safe_load(f)
@@ -312,7 +391,7 @@ def evaluate_embedding_recall(config_path: str, max_impressions: Optional[int] =
     if max_impressions is not None and len(val_df) > max_impressions:
         val_df = val_df.head(max_impressions)
 
-    ks = config["bm25"]["top_k_eval"]
+    ks = config.get("embeddings", {}).get("top_k_eval", config["bm25"]["top_k_eval"])
     hits_at_k = {k: 0 for k in ks}
     total_clicked = 0
     total_evaluated = 0

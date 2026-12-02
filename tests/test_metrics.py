@@ -11,7 +11,7 @@ from ebrec.evaluation import (
     Novelty,
     Coverage,
 )
-from evaluation.bootstrap import compute_bootstrap_ci, filter_valid_samples
+from evaluation.bootstrap import compute_bootstrap_ci, filter_valid_samples, compute_paired_bootstrap_ci
 
 def test_perfect_ranking_metrics():
     labels = [
@@ -89,3 +89,32 @@ def test_bootstrap_ci_bounds():
     ci_res = compute_bootstrap_ci(labels, predictions, n_resamples=100, ci=0.95)
     assert "auc" in ci_res
     assert ci_res["auc"]["ci_lower"] <= ci_res["auc"]["mean"] <= ci_res["auc"]["ci_upper"]
+
+
+def test_paired_bootstrap_ci_significant():
+    labels = [np.array([1, 0, 0])] * 50 + [np.array([0, 1, 0])] * 50
+    
+    # Model A is strictly better than Model B
+    predictions_a = [np.array([0.9, 0.1, 0.1])] * 50 + [np.array([0.1, 0.9, 0.1])] * 50
+    predictions_b = [np.array([0.1, 0.9, 0.1])] * 50 + [np.array([0.9, 0.1, 0.1])] * 50
+    
+    ci_res = compute_paired_bootstrap_ci(labels, predictions_a, predictions_b, n_resamples=100, ci=0.95)
+    
+    assert "auc_delta" in ci_res
+    assert ci_res["auc_delta"]["mean"] > 0
+    assert ci_res["auc_delta"]["ci_lower"] > 0
+    assert ci_res["auc_delta"]["significant_improvement"] == True
+
+def test_paired_bootstrap_ci_not_significant():
+    labels = [np.array([1, 0, 0])] * 50 + [np.array([0, 1, 0])] * 50
+    
+    # Model A is slightly better, but barely, so it might not be significant
+    # Actually, if we use the same predictions for A and B, delta is exactly 0
+    predictions_a = [np.array([0.5, 0.5, 0.1])] * 50 + [np.array([0.5, 0.5, 0.1])] * 50
+    predictions_b = [np.array([0.5, 0.5, 0.1])] * 50 + [np.array([0.5, 0.5, 0.1])] * 50
+    
+    ci_res = compute_paired_bootstrap_ci(labels, predictions_a, predictions_b, n_resamples=100, ci=0.95)
+    
+    assert "auc_delta" in ci_res
+    assert ci_res["auc_delta"]["mean"] == 0
+    assert ci_res["auc_delta"]["significant_improvement"] == False

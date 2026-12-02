@@ -1,5 +1,5 @@
 import argparse
-import json
+import sys
 from pathlib import Path
 from typing import Dict, Any
 import numpy as np
@@ -9,7 +9,14 @@ import faiss
 import torch
 from sentence_transformers import SentenceTransformer
 
-from ebrec.utils._articles import load_article_id_embeddings
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
+
 
 def build_ebnerd_embeddings(config: Dict[str, Any], index_dir: Path):
     proc_dir = Path(config["paths"]["processed_dir"])

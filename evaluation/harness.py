@@ -1,12 +1,21 @@
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Any, Tuple
+from typing import Dict, List, Optional
 import numpy as np
 import polars as pl
 import yaml
 from sklearn.metrics.pairwise import cosine_distances
+
+# Ensure project root and src/ are in sys.path
+root_dir = Path(__file__).resolve().parent.parent
+src_dir = root_dir / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
 
 from ebrec.evaluation import (
     MetricEvaluator,
@@ -15,11 +24,12 @@ from ebrec.evaluation import (
     NdcgScore,
     IntralistDiversity,
     Novelty,
-    Coverage,
 )
 from retrieval.bm25_retriever import BM25Retriever
 from retrieval.embedding_retriever import EmbeddingRetriever
+from retrieval.hybrid_retriever import HybridRetriever
 from evaluation.slicing import DatasetSlicer
+
 from evaluation.bootstrap import compute_bootstrap_ci, filter_valid_samples
 
 def evaluate_retriever_pipeline(
@@ -27,6 +37,8 @@ def evaluate_retriever_pipeline(
     retriever_type: str,
     max_impressions: int = 10000,
     n_bootstrap: int = 1000,
+    use_reranker: bool = False,
+    reranker_model: Optional[str] = None,
 ):
     config_map = {
         "mind": "config/mind.yaml",
@@ -37,15 +49,23 @@ def evaluate_retriever_pipeline(
         config = yaml.safe_load(f)
 
     proc_dir = Path(config["paths"]["processed_dir"])
+    reranker_str = " + Stage 2 (GBDT Re-Ranker)" if use_reranker else ""
     print(f"\n=======================================================")
-    print(f"Running Evaluation Harness: {dataset.upper()} | Retriever: {retriever_type.upper()}")
+    print(f"Running Evaluation Harness: {dataset.upper()} | Retriever: {retriever_type.upper()}{reranker_str}")
     print(f"=======================================================")
 
-    # Initialize retriever
-    if retriever_type == "bm25":
+    # Initialize retriever / pipeline
+    pipeline = None
+    retriever = None
+    if use_reranker:
+        from reranker.pipeline import TwoStagePipeline
+        pipeline = TwoStagePipeline(config_path, retriever_type=retriever_type, model_path=reranker_model)
+    elif retriever_type == "bm25":
         retriever = BM25Retriever(config_path)
     elif retriever_type == "emb":
         retriever = EmbeddingRetriever(config_path)
+    elif retriever_type == "hybrid":
+        retriever = HybridRetriever(config_path)
     else:
         raise ValueError(f"Unknown retriever: {retriever_type}")
 
@@ -106,9 +126,22 @@ def evaluate_retriever_pipeline(
         if len(inview_ids) == 0:
             continue
 
-        if retriever_type == "bm25":
+        if use_reranker and pipeline is not None:
+            imp_time = row.get("impression_time")
+            session_id = row.get("session_id")
+            user_id = row.get("user_id")
+            scores_dict = pipeline.score_impression(
+                history=history,
+                inview_ids=inview_ids,
+                impression_time=imp_time,
+                user_id=user_id,
+                session_id=session_id,
+            )
+        elif retriever_type == "bm25":
             query = retriever.build_query_from_history(history)
             scores_dict = retriever.score_inview(query, inview_ids)
+        elif retriever_type == "hybrid":
+            scores_dict = retriever.score_inview(history, inview_ids)
         else:
             user_vec = retriever.build_user_vector(history)
             scores_dict = retriever.score_inview(user_vec, inview_ids)
@@ -141,7 +174,7 @@ def evaluate_retriever_pipeline(
     print(f"Scoring completed in {scoring_time:.2f}s ({len(y_true_all)} impressions).")
 
     # --- Phase 1 diagnostic counters ---
-    if retriever_type == "emb":
+    if retriever_type == "emb" and not use_reranker and hasattr(retriever, "inview_hits"):
         inview_hit_rate = (
             retriever.inview_hits / retriever.inview_total
             if retriever.inview_total > 0 else float("nan")
@@ -253,6 +286,7 @@ def evaluate_retriever_pipeline(
     report = {
         "dataset": dataset,
         "retriever": retriever_type,
+        "use_reranker": use_reranker,
         "impressions_evaluated": len(y_true_all),
         "valid_impressions": len(v_true),
         "metrics": overall_metrics,
@@ -267,7 +301,8 @@ def evaluate_retriever_pipeline(
 
     out_dir = Path("outputs/evaluation")
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{dataset}_{retriever_type}_eval.json"
+    suffix = f"{dataset}_{retriever_type}_reranked_eval.json" if use_reranker else f"{dataset}_{retriever_type}_eval.json"
+    out_path = out_dir / suffix
     with open(out_path, "w") as f:
         json.dump(report, f, indent=2)
     print(f"\nSaved full evaluation report to {out_path}")
@@ -275,7 +310,9 @@ def evaluate_retriever_pipeline(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", choices=["mind", "ebnerd"], required=True)
-    parser.add_argument("--retriever", choices=["bm25", "emb"], required=True)
+    parser.add_argument("--retriever", choices=["bm25", "emb", "hybrid"], required=True)
+    parser.add_argument("--reranker", action="store_true", help="Use two-stage re-ranker pipeline")
+    parser.add_argument("--reranker_model", type=str, default=None, help="Path to trained LightGBM model")
     parser.add_argument("--max_impressions", type=int, default=10000)
     parser.add_argument("--n_bootstrap", type=int, default=1000)
     args = parser.parse_args()
@@ -285,6 +322,8 @@ def main():
         retriever_type=args.retriever,
         max_impressions=args.max_impressions,
         n_bootstrap=args.n_bootstrap,
+        use_reranker=args.reranker,
+        reranker_model=args.reranker_model,
     )
 
 if __name__ == "__main__":
