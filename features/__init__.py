@@ -1,1 +1,1 @@
-"""Features package for IRE-A2 behavioral feature engineering."""
+"""Behavioral feature engineering package for ClickRank."""

@@ -1,4 +1,4 @@
-"""Session feature engineering for IRE-A2.
+"""Session feature engineering for ClickRank.
 
 Engineers within-session interaction patterns:
 1. session_click_count: Number of prior clicks made within the same browsing session.

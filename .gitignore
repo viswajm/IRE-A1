@@ -26,7 +26,8 @@ build
 .venv
 venv
 
-# Assignment Data & Artifacts (DO NOT commit large files)
+# Data, Model Checkpoints & Generated Outputs (DO NOT commit large files)
+.pytest_cache/
 data/
 outputs/
 *.zip

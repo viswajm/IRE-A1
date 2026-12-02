@@ -185,8 +185,8 @@ def run_ablation(dataset: str, config_path: str, skip_attention: bool = False):
     )
     out_results["paired_bootstrap_ci"]["full_vs_no_category"] = ci_cat
 
-    # 2c. Ablation 2: Anti-Gaming / Without Serving-Unavailable Features (AG1)
-    print("\n--- Training Ablation Model 2: Anti-Gaming (No Popularity / Freshness, AG1) ---")
+    # 2c. Ablation 2: Without Serving-Time Popularity / Freshness Signals
+    print("\n--- Training Ablation Model 2: Without Popularity / Freshness ---")
     mask_anti_gaming = [
         i for i, f in enumerate(feat_names) if f not in ("popularity", "freshness_hours")
     ]

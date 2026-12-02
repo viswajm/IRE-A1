@@ -1,1 +1,1 @@
-"""Reranker package for IRE-A2 two-stage ranking pipeline."""
+"""Reranker package for ClickRank two-stage ranking pipeline."""

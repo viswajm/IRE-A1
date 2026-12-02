@@ -1,4 +1,4 @@
-"""Two-stage retrieve-then-rank pipeline for IRE-A2.
+"""Two-stage retrieve-then-rank pipeline for ClickRank.
 
 Stage 1: Candidate retriever (EmbeddingRetriever, BM25Retriever, or Hybrid).
 Stage 2: LightGBM GBDT Re-Ranker over behavioral features.

@@ -33,7 +33,7 @@ def build_ebnerd_embeddings(config: Dict[str, Any], index_dir: Path):
     d = config["embeddings"]["dimension"]
     zero_vec = np.zeros(d, dtype=np.float32)
 
-    # --- Phase 1 instrumentation: count missing BERT embeddings ---
+    # --- Diagnostic instrumentation: count missing BERT embeddings ---
     missing = 0
     total = 0
 

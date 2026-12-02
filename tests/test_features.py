@@ -1,4 +1,4 @@
-"""Unit and integration tests for IRE-A2 feature engineering.
+"""Unit and integration tests for ClickRank behavioral feature engineering.
 
 Verifies:
 1. Click-history features (click_count, recency-weighted user embedding, cosine range).

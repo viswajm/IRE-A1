@@ -72,7 +72,7 @@ class EmbeddingRetriever:
             dim=0
         )
 
-        # --- Phase 1 instrumentation accumulators ---
+        # --- Diagnostic instrumentation accumulators ---
         # Inview lookup hit rate (score_inview)
         self.inview_hits: int = 0        # articles found in article_id_to_idx
         self.inview_total: int = 0       # total inview article lookups

@@ -1,4 +1,4 @@
-"""LightGBM LambdaRank wrapper for IRE-A2 two-stage re-ranking.
+"""LightGBM LambdaRank wrapper for ClickRank two-stage re-ranking.
 
 Optimizes ranking metrics (nDCG@5, nDCG@10) on behavioral feature matrices.
 """

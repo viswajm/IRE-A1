@@ -1,4 +1,4 @@
-"""Training script for IRE-A2 GBDT Re-Ranker.
+"""Training script for ClickRank GBDT Re-Ranker.
 
 Trains LightGBM LambdaRank on behavioral feature matrices and prints
 a detailed Before vs. After metric comparison (AUC, MRR, nDCG@5, nDCG@10).
@@ -203,7 +203,7 @@ def train_reranker_pipeline(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Train GBDT Re-Ranker for IRE-A2.")
+    parser = argparse.ArgumentParser(description="Train GBDT Re-Ranker for ClickRank.")
     parser.add_argument("--dataset", type=str, required=True, choices=["mind", "ebnerd"])
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--retriever", type=str, default="emb", choices=["emb", "bm25", "hybrid"])

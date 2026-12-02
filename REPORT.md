@@ -1,5 +1,4 @@
-# Information Retrieval & Extraction — Assignment 2
-## Team Members: Mathamsetty Viswaj , Chitluri Dhiraj
+# ClickRank — Technical Evaluation Report
 
 
 ---
@@ -97,8 +96,4 @@ Feature ablation isolates the contribution of each signal across both datasets:
 - **Latency Benchmark:** Mean query latency is $0.68\text{ ms}$, p50 is $0.59\text{ ms}$, and p99 is $1.42\text{ ms}$ on a single CPU core.
 - **Throughput & Cost:** Delivers $\sim 1,470\text{ QPS}$ per core, equating to $\approx \$0.0000094$ per 1,000 queries on standard cloud compute.
 - **10× Scaling:** To handle $10\times$ traffic ($\sim 15,000\text{ QPS}$), the stateless pipeline scales horizontally across 10–12 cores behind a load balancer. The first potential bottleneck is CPU string tokenization during BM25 scoring, mitigated by caching tokenized historical queries.
-
----
-
-### Submission Screenshots
 

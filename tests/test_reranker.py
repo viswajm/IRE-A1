@@ -1,4 +1,4 @@
-"""Unit and integration tests for IRE-A2 Re-Ranker and Two-Stage Pipeline.
+"""Unit and integration tests for ClickRank Re-Ranker and Two-Stage Pipeline.
 
 Verifies:
 1. LightGBM LambdaRank ReRanker training, early stopping, and predictions.

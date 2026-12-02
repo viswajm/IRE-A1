@@ -1,21 +1,30 @@
-PYTHON ?= /home/viswajm/miniconda3/envs/.env/bin/python
-PIP ?= /home/viswajm/miniconda3/envs/.env/bin/pip
+PYTHON ?= python3
+PIP ?= pip
 
-.PHONY: help env download data large_data bm25 embeddings eval submit test all clean features attention reranker eval_reranked ablation baseline serving submit_reranked all_a2
+.PHONY: help env download data large_data bm25 embeddings eval submit test all clean features attention reranker eval_reranked ablation baseline serving submit_reranked all_reranker
 
 help:
 	@echo "Available Makefile targets:"
-	@echo "  make env            - Install project requirements and editable ebrec package"
+	@echo "  make env            - Install project requirements and editable package"
 	@echo "  make download       - Download raw development dataset archives (idempotent)"
-	@echo "  make download_large - Download development + large competition test datasets"
+	@echo "  make download_large - Download development + large test datasets"
 	@echo "  make data           - Clean, parse, and build feature store for development datasets"
-	@echo "  make large_data     - Convert large test sets for Codabench submission (run before submit)"
+	@echo "  make large_data     - Convert large test sets for prediction packaging"
 	@echo "  make bm25           - Build BM25 indices and run lexical retrieval evaluation"
 	@echo "  make embeddings     - Build FAISS indices and run semantic retrieval evaluation"
-	@echo "  make eval           - Run offline evaluation harness (accuracy, beyond-accuracy, slices, CIs)"
-	@echo "  make submit         - Generate Codabench prediction zip packages for MIND and EB-NeRD"
-	@echo "  make test           - Run test suite (leakage prevention, metrics, retrieval sanity)"
-	@echo "  make all            - Run end-to-end pipeline up to offline evaluation"
+	@echo "  make eval           - Run Stage 1 offline evaluation harness (accuracy, beyond-accuracy, slices, CIs)"
+	@echo "  make features       - Build behavioral feature matrices for Stage 2 re-ranking"
+	@echo "  make attention      - Train multi-head attention user encoder"
+	@echo "  make reranker       - Train LightGBM LambdaRank Stage 2 re-ranker"
+	@echo "  make eval_reranked  - Run offline evaluation harness with Stage 2 re-ranking"
+	@echo "  make ablation       - Run feature and user-encoder ablation studies"
+	@echo "  make baseline       - Run NRMSDocVec neural baseline"
+	@echo "  make serving        - Benchmark serving latency, memory, and QPS"
+	@echo "  make submit         - Generate Stage 1 prediction zip packages for MIND and EB-NeRD"
+	@echo "  make submit_reranked- Generate Stage 2 re-ranked prediction zip packages"
+	@echo "  make test           - Run test suite (leakage prevention, metrics, retrieval, features, reranker)"
+	@echo "  make all            - Run Stage 1 end-to-end pipeline up to offline evaluation"
+	@echo "  make all_reranker   - Run Stage 2 training, evaluation, ablation, serving, and tests"
 
 env:
 	$(PIP) install -e .
@@ -96,4 +105,4 @@ submit_reranked: large_data
 	$(PYTHON) -m submission.format_mind --reranker
 	$(PYTHON) -m submission.format_ebnerd --reranker
 
-all_a2: baseline attention features reranker eval_reranked ablation serving test
+all_reranker: baseline attention features reranker eval_reranked ablation serving test

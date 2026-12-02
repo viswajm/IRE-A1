@@ -1,4 +1,4 @@
-"""Article-level feature engineering for IRE-A2.
+"""Article-level feature engineering for ClickRank.
 
 Engineers candidate article features:
 1. popularity: Normalized training-set click count (clicks_on_article / total_train_clicks).

@@ -1,4 +1,4 @@
-"""Click-history feature engineering for IRE-A2.
+"""Click-history feature engineering for ClickRank.
 
 Engineers features from user historical clicked articles (article_id_fixed):
 1. click_count: Total number of clicked articles in historical snapshot.

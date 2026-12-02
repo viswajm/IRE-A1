@@ -173,7 +173,7 @@ def evaluate_retriever_pipeline(
     scoring_time = time.time() - t0
     print(f"Scoring completed in {scoring_time:.2f}s ({len(y_true_all)} impressions).")
 
-    # --- Phase 1 diagnostic counters ---
+    # --- Retriever diagnostic counters ---
     if retriever_type == "emb" and not use_reranker and hasattr(retriever, "inview_hits"):
         inview_hit_rate = (
             retriever.inview_hits / retriever.inview_total
@@ -183,7 +183,7 @@ def evaluate_retriever_pipeline(
             retriever.norm_guard_fallbacks / retriever.total_user_vecs_built
             if retriever.total_user_vecs_built > 0 else float("nan")
         )
-        print(f"\n--- Phase 1 Diagnostic Counters ---")
+        print(f"\n--- Retriever Diagnostic Counters ---")
         print(f"  Inview lookup hit rate : {retriever.inview_hits}/{retriever.inview_total} "
               f"({100*inview_hit_rate:.2f}% found in index)")
         print(f"  Norm-guard fallback rate: {retriever.norm_guard_fallbacks}/{retriever.total_user_vecs_built} "

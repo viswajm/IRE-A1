@@ -30,7 +30,7 @@ def test_imports():
     print(f"lightgbm version: {lgb.__version__}")
     print(f"psutil version: {psutil.__version__}")
     print(f"faiss version: {faiss.__version__ if hasattr(faiss, '__version__') else 'installed'}")
-    print("All A1 + A2 smoke test imports succeeded!")
+    print("All ClickRank smoke test imports succeeded!")
 
 if __name__ == "__main__":
     test_imports()

@@ -132,7 +132,7 @@ def download_mind_large_test(raw_dir: Path = Path("data/raw/mind")):
 
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="Download dataset archives for IRE Assignment 1")
+    parser = argparse.ArgumentParser(description="Download MIND and EB-NeRD dataset archives for ClickRank")
     parser.add_argument("--include-large-test", action="store_true", help="Download large test sets for Codabench submission")
     parser.add_argument("--dataset", choices=["all", "mind", "ebnerd"], default="all", help="Target dataset to download")
     args = parser.parse_args()

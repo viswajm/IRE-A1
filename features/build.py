@@ -1,4 +1,4 @@
-"""Feature matrix builder and orchestrator for IRE-A2.
+"""Feature matrix builder and orchestrator for ClickRank.
 
 Builds the complete feature matrix (X, y, group_sizes) for LightGBM LambdaRank:
 Columns:
@@ -479,7 +479,7 @@ def build_feature_matrix(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build feature matrix for IRE-A2 GBDT re-ranker.")
+    parser = argparse.ArgumentParser(description="Build feature matrix for ClickRank GBDT re-ranker.")
     parser.add_argument("--dataset", type=str, required=True, choices=["mind", "ebnerd"], help="Dataset name")
     parser.add_argument("--split", type=str, default="train", choices=["train", "val", "test"], help="Dataset split")
     parser.add_argument("--config", type=str, default=None, help="Config YAML path")
